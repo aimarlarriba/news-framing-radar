@@ -39,7 +39,8 @@ htmlcov/
 models/
 checkpoints/
 
-# Data policy:
-# Mantener las carpetas con .gitkeep, ignorar volcados temporales masivos si crecen
-# data/raw/*.csv
-# data/processed/*.parquet
+# Data policy: no versionar volcados de datos en Git
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
