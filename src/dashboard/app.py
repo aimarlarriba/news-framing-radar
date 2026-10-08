@@ -42,10 +42,17 @@ st.set_page_config(
 
 # Paleta editorial personalizada de alta distincion
 COLORES_MEDIOS = {
-    "El País": "#2563EB",      # Azul Real
-    "El Mundo": "#059669",     # Verde Esmeralda
-    "ABC": "#D97706",          # Ambar / Naranja
-    "elDiario.es": "#DC2626",   # Carmesi
+    "El País": "#2563EB",          # Azul Real
+    "El Mundo": "#0284C7",         # Azul Cielo
+    "ABC": "#B91C1C",              # Rojo Granate
+    "elDiario.es": "#059669",      # Verde Esmeralda
+    "El Correo": "#EA580C",        # Naranja Teja (País Vasco)
+    "La Vanguardia": "#4F46E5",    # Índigo / Azul Profundo
+    "El Confidencial": "#0D9488",  # Teal / Verde Azulado
+    "El Español": "#E11D48",       # Rosa Carmesí
+    "20 Minutos": "#F59E0B",       # Ámbar
+    "InfoLibre": "#9333EA",        # Violeta / Púrpura
+    "El Independiente": "#475569", # Pizarra / Gris Oscuro
 }
 
 # Inyeccion de CSS para un look profesional moderno

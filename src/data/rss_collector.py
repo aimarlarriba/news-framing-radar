@@ -113,7 +113,10 @@ class ColectorRSS:
         noticias_medio: List[Noticia] = []
 
         try:
-            respuesta = requests.get(url, headers=self.HEADERS, timeout=12)
+            try:
+                respuesta = requests.get(url, headers=self.HEADERS, timeout=12)
+            except requests.exceptions.SSLError:
+                respuesta = requests.get(url, headers=self.HEADERS, timeout=12, verify=False)
             if respuesta.status_code != 200:
                 print(f"[!] {medio:<12}: Error HTTP {respuesta.status_code}")
                 return []

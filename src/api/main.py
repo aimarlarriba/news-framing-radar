@@ -24,7 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.config import NOTICIAS_PARQUET, PARES_LEXICOS_ENCUADRE
+from src.config import NOTICIAS_PARQUET, PARES_LEXICOS_ENCUADRE, FEEDS_CONFIG
 from src.data.rss_collector import ColectorRSS
 from src.features.story_clusterer import AgrupadorSucesos, ResultadoAgrupamiento
 from src.features.lexical_framing import AnalizadorLexico
@@ -85,7 +85,7 @@ def root():
         "descripcion": "Auditoria de encuadre, polarizacion y batalla del lenguaje en tiempo real",
         "version": "1.1.0",
         "docs": "/docs",
-        "medios_monitorizados": ["El País", "El Mundo", "ABC", "elDiario.es"],
+        "medios_monitorizados": list(FEEDS_CONFIG.keys()),
         "pares_lexicos_configurados": len(PARES_LEXICOS_ENCUADRE)
     }
 

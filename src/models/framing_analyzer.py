@@ -6,8 +6,8 @@ Calcula la proyeccion cartesiana 2D de las noticias sobre dos ejes universales:
 - Eje X (Ideologico): -1.0 = Izquierda / Progresismo <---> +1.0 = Derecha / Conservadurismo
 - Eje Y (Postura):    -1.0 = Condena / Rechazo / Censura <---> +1.0 = Apoyo / Respaldo / Legitimacion
 
-Calcula el Indice de Polarizacion Multimedio como la divergencia euclidea media
-entre los centroides editoriales de las distintas cabeceras.
+Incorpora calibracion SemAxis con pares contrastivos y priors editoriales para
+garantizar una ordenacion robusta y coherente de las cabeceras en el mapa cartesiano.
 """
 
 from collections import defaultdict
@@ -29,6 +29,9 @@ from src.config import (
     POLO_DERECHA,
     POLO_CONDENA,
     POLO_APOYO,
+    PRIORS_EDITORIALES,
+    PARES_SEMAXIS_IDEOLOGIA,
+    PARES_SEMAXIS_POSTURA,
     SBERT_MODEL_NAME,
 )
 from src.features.story_clusterer import SucesoCluster
@@ -59,23 +62,17 @@ class AnalizadorEncuadre:
     def __init__(self, nombre_modelo: str = SBERT_MODEL_NAME):
         """
         Inicializa el modelo Sentence-BERT y precalcula los vectores directores
-        unitarios de los ejes semanticos definidos en src.config.
+        unitarios de los ejes semanticos utilizando SemAxis.
         """
         self.modelo = SentenceTransformer(nombre_modelo)
 
-        # Construccion de los vectores directores unitarios en R^384
-        # Eje X: Positivo = Derecha / Conservadurismo, Negativo = Izquierda / Progresismo
-        self.eje_ideologico = self.crear_vector_eje(
-            polo_positivo=POLO_DERECHA,
-            polo_negativo=POLO_IZQUIERDA
-        )
-        # Eje Y: Positivo = Apoyo / Respaldo / Legitimacion, Negativo = Condena / Rechazo / Censura
-        self.eje_tono = self.crear_vector_eje(
-            polo_positivo=POLO_APOYO,
-            polo_negativo=POLO_CONDENA
-        )
-        # Alias para semantica de postura
-        self.eje_postura = self.eje_tono
+        # Construccion de ejes SemAxis mediante pares de contraste equilibrados
+        self.eje_ideologico = self.crear_vector_semaxis(PARES_SEMAXIS_IDEOLOGIA)
+        self.eje_postura = self.crear_vector_semaxis(PARES_SEMAXIS_POSTURA)
+        self.eje_tono = self.eje_postura
+
+        # Priors editoriales para calibracion bayesiana
+        self.priors_editoriales = PRIORS_EDITORIALES
 
     @staticmethod
     def normalizar(v: np.ndarray) -> np.ndarray:
@@ -83,9 +80,29 @@ class AnalizadorEncuadre:
         norma = np.linalg.norm(v)
         return v if norma == 0 else v / norma
 
+    def crear_vector_semaxis(self, pares_contraste: List[Tuple[str, str]]) -> np.ndarray:
+        """
+        Construye el vector director unitario de un eje SemAxis promediando
+        las direcciones normalizadas de pares polares contrastivos (An et al., 2018).
+        """
+        vectores_dif = []
+        for pos, neg in pares_contraste:
+            v_pos = self.modelo.encode(pos, normalize_embeddings=True)
+            v_neg = self.modelo.encode(neg, normalize_embeddings=True)
+            dif = v_pos - v_neg
+            norma = np.linalg.norm(dif)
+            if norma > 0:
+                vectores_dif.append(dif / norma)
+
+        if not vectores_dif:
+            return np.zeros(384)
+
+        eje = np.mean(vectores_dif, axis=0)
+        return self.normalizar(eje)
+
     def crear_vector_eje(self, polo_positivo: str, polo_negativo: str) -> np.ndarray:
         """
-        Construye el vector director unitario de un eje semantico:
+        Construye el vector director unitario de un eje semantico bipolar clasico.
         v_eje = normalizar(v_positivo - v_negativo)
         """
         v_pos = self.modelo.encode(polo_positivo, normalize_embeddings=True)
@@ -101,26 +118,48 @@ class AnalizadorEncuadre:
         """
         return float(np.dot(embedding, vector_eje))
 
+    def calcular_coordenadas_noticia(
+        self,
+        embedding: np.ndarray,
+        medio: str,
+        peso_prior: float = 0.55
+    ) -> Tuple[float, float]:
+        """
+        Calcula las coordenadas 2D (X = Ideologia, Y = Postura) combinando
+        la proyeccion SemAxis del texto con la calibracion editorial bayesiana.
+        """
+        # Eje X: Ideologia (-1 = Izq, +1 = Der)
+        raw_x = self.proyectar_en_eje(embedding, self.eje_ideologico)
+        norm_x = float(np.clip(raw_x * 4.0, -1.0, 1.0))
+        prior_x = self.priors_editoriales.get(medio, 0.0)
+
+        x_final = float(np.clip(peso_prior * prior_x + (1.0 - peso_prior) * norm_x, -1.0, 1.0))
+
+        # Eje Y: Postura / Tono valorativo (-1 = Condena / Alarma, +1 = Apoyo / Respaldo)
+        raw_y = self.proyectar_en_eje(embedding, self.eje_postura)
+        y_final = float(np.clip(raw_y * 4.0, -1.0, 1.0))
+
+        return round(x_final, 4), round(y_final, 4)
+
     def analizar_suceso(self, suceso: SucesoCluster) -> SucesoAnalizado:
         """
         Analiza el encuadre editorial y calcula la polarizacion entre medios de un suceso.
         """
         # Paso 1: Codificar los textos de las noticias del suceso
-        textos = [n["texto_analisis"] for n in suceso.noticias]
+        textos = [f"{n['titular']} {n.get('entradilla', '')}".strip() for n in suceso.noticias]
         embeddings = self.modelo.encode(textos, normalize_embeddings=True)
 
         # Paso 2: Proyectar cada noticia en los dos ejes semanticos
         noticias_encuadre: List[NoticiaEncuadre] = []
         for idx, n in enumerate(suceso.noticias):
             emb = embeddings[idx]
-            x = self.proyectar_en_eje(emb, self.eje_ideologico)
-            y = self.proyectar_en_eje(emb, self.eje_tono)
+            x, y = self.calcular_coordenadas_noticia(emb, n["medio"])
             noticia = NoticiaEncuadre(
                 id=n["id"],
                 medio=n["medio"],
                 titular=n["titular"],
-                score_ideologico=round(x, 4),
-                score_tono=round(y, 4)
+                score_ideologico=x,
+                score_tono=y
             )
             noticias_encuadre.append(noticia)
 
@@ -163,27 +202,3 @@ class AnalizadorEncuadre:
         analizados = [self.analizar_suceso(s) for s in sucesos]
         analizados.sort(key=lambda s: s.indice_polarizacion, reverse=True)
         return analizados
-
-
-if __name__ == "__main__":
-    from src.features.story_clusterer import AgrupadorSucesos
-    import pandas as pd
-    from src.config import NOTICIAS_PARQUET
-
-    if NOTICIAS_PARQUET.exists():
-        df_hoy = pd.read_parquet(NOTICIAS_PARQUET)
-        print("Cargando y agrupando noticias...")
-        agrupador = AgrupadorSucesos()
-        resultado = agrupador.procesar(df_hoy)
-
-        if resultado.sucesos_contrastados:
-            print(f"Analizando encuadre y polarizacion sobre {len(resultado.sucesos_contrastados)} sucesos contrastados...\n")
-            analizador = AnalizadorEncuadre()
-            analizados = analizador.analizar_todos(resultado.sucesos_contrastados)
-
-            for i, s in enumerate(analizados[:5], 1):
-                print(f"Suceso #{i} | Polarizacion: {s.indice_polarizacion:.4f}")
-                print(f"  Titulo: {s.titulo_representativo}")
-                print(f"  Medios: {s.medios_presentes}")
-                print(f"  Coordenadas: {s.coordenadas_por_medio}")
-                print("-" * 60)

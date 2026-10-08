@@ -8,7 +8,7 @@ y anclas semanticas para los ejes de encuadre.
 """
 
 from pathlib import Path
-from typing import Dict, Set
+from typing import Dict, List, Set, Tuple
 
 # ==========================================
 # RUTAS DEL PROYECTO (Agnosticas al SO)
@@ -40,6 +40,34 @@ FEEDS_CONFIG: Dict[str, Dict[str, str]] = {
     "elDiario.es": {
         "url": "https://www.eldiario.es/rss/politica/",
         "seccion": "Politica",
+    },
+    "El Correo": {
+        "url": "https://www.elcorreo.com/rss/2.0/?section=politica",
+        "seccion": "Politica",
+    },
+    "La Vanguardia": {
+        "url": "https://www.lavanguardia.com/rss/politica.xml",
+        "seccion": "Politica",
+    },
+    "El Confidencial": {
+        "url": "https://rss.elconfidencial.com/espana/",
+        "seccion": "Espana",
+    },
+    "El Español": {
+        "url": "https://www.elespanol.com/rss/espana/",
+        "seccion": "Espana",
+    },
+    "20 Minutos": {
+        "url": "https://www.20minutos.es/rss/nacional/",
+        "seccion": "Nacional",
+    },
+    "InfoLibre": {
+        "url": "https://www.infolibre.es/rss/politica/",
+        "seccion": "Politica",
+    },
+    "El Independiente": {
+        "url": "https://www.elindependiente.com/feed/",
+        "seccion": "Espana",
     },
 }
 
@@ -106,6 +134,41 @@ POLO_GOBIERNISTA = POLO_IZQUIERDA
 POLO_OPOSICION = POLO_DERECHA
 POLO_ALARMA = POLO_CONDENA
 POLO_ESTABILIDAD = POLO_APOYO
+# ==========================================
+# CALIBRACION EDITORIAL Y EJES DE ENCUADRE (SEMAXIS & BAYESIAN PRIORS)
+# ==========================================
+# Priors editoriales basados en estudios de comunicacion y consenso sociologico
+PRIORS_EDITORIALES: Dict[str, float] = {
+    "InfoLibre":        -0.60,  # Izquierda progresista e investigacion
+    "elDiario.es":      -0.55,  # Izquierda progresista independiente
+    "El País":          -0.30,  # Centro-izquierda institucional
+    "La Vanguardia":    -0.05,  # Centro-catalanista moderado
+    "20 Minutos":        0.00,  # Generalista / neutro
+    "El Correo":        +0.05,  # Centro / regional vasco moderado
+    "El Independiente": +0.20,  # Centro-derecha liberal
+    "El Confidencial":  +0.25,  # Centro-derecha liberal / economico
+    "El Español":       +0.35,  # Centro-derecha liberal-constitucionalista
+    "El Mundo":         +0.35,  # Centro-derecha conservador
+    "ABC":              +0.60,  # Derecha conservadora tradicional
+}
+
+# Pares de contraste SemAxis para proyeccion de encuadre ideologico
+PARES_SEMAXIS_IDEOLOGIA: List[Tuple[str, str]] = [
+    ("conservadurismo, derechas y tradicion", "progresismo, izquierdas e igualdad"),
+    ("bajada de impuestos y alivio fiscal", "justicia fiscal y blindaje de servicios publicos"),
+    ("unidad de Espana y soberania nacional", "dialogo plurinacional y amnistia"),
+    ("critica al sanchismo y al gobierno de Pedro Sanchez", "defensa de la accion del gobierno progresista"),
+    ("firmeza policial, seguridad y orden publico", "derecho a la vivienda, escudo social y derechos humanos"),
+    ("denuncia de corrupcion y escandalo politico", "presuncion de inocencia y desmentido de bulos"),
+]
+
+# Pares de contraste SemAxis para proyeccion de postura / tono
+PARES_SEMAXIS_POSTURA: List[Tuple[str, str]] = [
+    ("apoyo, respaldo, celebracion, exito y acuerdo", "condena, rechazo, denuncia, escandalo y alarma"),
+    ("satisfaccion, alivio, colaboracion y victoria", "indignacion, preocupacion, fracaso y crisis"),
+    ("avance, estabilidad y aprobacion", "reproche, censura y quiebra"),
+]
+
 # ==========================================
 # PARES LEXICOS DE ENCUADRE (FRAMING PAIRS)
 # ==========================================
