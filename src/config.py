@@ -106,3 +106,25 @@ POLO_GOBIERNISTA = POLO_IZQUIERDA
 POLO_OPOSICION = POLO_DERECHA
 POLO_ALARMA = POLO_CONDENA
 POLO_ESTABILIDAD = POLO_APOYO
+# ==========================================
+# PARES LEXICOS DE ENCUADRE (FRAMING PAIRS)
+# ==========================================
+# Pares contrapuestos para detectar la batalla del lenguaje entre medios
+PARES_LEXICOS_ENCUADRE = [
+    # Solicitados por el usuario
+    ("Huelga", "Disturbios"),
+    ("Inmigrantes", "Invasión"),
+    ("Gasto público", "Inversión"),
+    ("Daños colaterales", "Víctimas civiles"),
+    ("Flexibilización laboral", "Recorte"),
+    # Claves del debate político y social
+    ("Desahucio", "Lanzamiento"),
+    ("Amnistía", "Cesión"),
+    ("Convivencia", "Impunidad"),
+    ("Migrantes", "Inmigrantes"),
+    ("Justicia fiscal", "Asfixia fiscal"),
+    ("Vivienda digna", "Ocupación ilegal"),
+    ("Bulos", "Mentiras"),
+    ("Batalla", "Acuerdo"),
+    ("Genocidio", "Defensa militar"),
+]

@@ -3,9 +3,8 @@ src/dashboard/app.py
 Dashboard Interactivo para News Framing Radar construido con Streamlit y Plotly.
 
 Visualiza:
-- Radar 2D de Encuadre Mediático:
-    * Eje X (Ideología): Izquierda / Progresismo <---> Derecha / Conservadurismo
-    * Eje Y (Postura):   Condena / Rechazo <---> Apoyo / Respaldo
+- Radar 2D de Encuadre Mediático (Ideología Izq/Der vs Postura Condena/Apoyo)
+- Batalla del Lenguaje & Encuadre Léxico (Word Choice, Vocabulario Exclusivo y Pares Contrapuestos)
 - Índice de Polarización cuantitativo para cada suceso
 - Puntos Ciegos y Cobertura Unilateral de cada cabecera
 - Ingestión RSS incremental en tiempo real
@@ -25,9 +24,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.config import NOTICIAS_PARQUET
+from src.config import NOTICIAS_PARQUET, PARES_LEXICOS_ENCUADRE
 from src.data.rss_collector import ColectorRSS
 from src.features.story_clusterer import AgrupadorSucesos
+from src.features.lexical_framing import AnalizadorLexico
 from src.models.framing_analyzer import AnalizadorEncuadre
 
 # ==========================================
@@ -79,6 +79,23 @@ st.markdown("""
         font-size: 0.8rem;
         color: white;
     }
+    .lexical-chip {
+        display: inline-block;
+        background-color: #1E293B;
+        border: 1px solid #475569;
+        border-radius: 6px;
+        padding: 0.2rem 0.5rem;
+        margin: 0.2rem;
+        font-size: 0.85rem;
+        color: #E2E8F0;
+    }
+    .battle-card {
+        background: linear-gradient(135deg, #1E293B, #0F172A);
+        border: 1px solid #3B82F6;
+        border-radius: 12px;
+        padding: 1.2rem;
+        margin-bottom: 1rem;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -91,7 +108,8 @@ def cargar_pipeline():
     """Instancia los modelos de NLP en memoria."""
     agrupador = AgrupadorSucesos()
     analizador = AnalizadorEncuadre()
-    return agrupador, analizador
+    analizador_lexico = AnalizadorLexico()
+    return agrupador, analizador, analizador_lexico
 
 
 @st.cache_data(show_spinner=False)
@@ -102,7 +120,7 @@ def procesar_corpus():
 
     df = pd.read_parquet(NOTICIAS_PARQUET)
     df["medio"] = df["medio"].replace({"El Pais": "El País"})
-    agrupador, analizador = cargar_pipeline()
+    agrupador, analizador, _ = cargar_pipeline()
     resultado = agrupador.procesar(df)
     sucesos_analizados = analizador.analizar_todos(resultado.sucesos_contrastados)
     return df, resultado, sucesos_analizados
@@ -112,9 +130,10 @@ def procesar_corpus():
 # INTERFAZ PRINCIPAL
 # ==========================================
 st.markdown('<div class="main-title">📡 News Framing Radar</div>', unsafe_allow_html=True)
-st.markdown('<div class="subtitle">Auditoría Algorítmica de Sesgo Editorial, Ideología (Izquierda/Derecha) y Postura (Condena/Apoyo) en Prensa Digital</div>', unsafe_allow_html=True)
+st.markdown('<div class="subtitle">Auditoría Algorítmica de Sesgo Editorial, Ideología (Izquierda/Derecha), Postura y Batalla del Lenguaje</div>', unsafe_allow_html=True)
 
 df_corpus, resultado_clustering, sucesos_analizados = procesar_corpus()
+_, _, analizador_lexico = cargar_pipeline()
 
 if df_corpus is None or len(df_corpus) == 0:
     st.warning("⚠️ No se ha encontrado la base de datos de noticias procesadas. Por favor, realiza una recolección en la pestaña 'Ingesta en Directo'.")
@@ -159,8 +178,9 @@ st.write("")
 # ==========================================
 # PESTANAS DE LA APLICACION
 # ==========================================
-tab_radar, tab_ciegos, tab_ingesta, tab_metodologia = st.tabs([
+tab_radar, tab_lexico, tab_ciegos, tab_ingesta, tab_metodologia = st.tabs([
     "🎯 Radar 2D de Ideología & Postura",
+    "⚔️ Batalla del Lenguaje & Encuadre Léxico",
     "👁️ Puntos Ciegos & Agenda Unilateral",
     "🔄 Ingesta RSS en Directo",
     "🧠 Metodología & Cero Cajas Negras"
@@ -171,7 +191,7 @@ tab_radar, tab_ciegos, tab_ingesta, tab_metodologia = st.tabs([
 # --------------------------------------------------------------------------
 with tab_radar:
     st.subheader("1. Mapa Cartesiano de Encuadre Editorial")
-    st.markdown("Selecciona un suceso del debate nacional o internacional (ej. Guerra de Gaza, Vivienda, Causas Judiciales) para observar la posición editorial en el plano cartesiano.")
+    st.markdown("Selecciona un suceso de la agenda informativa para observar la posición editorial en el plano cartesiano.")
 
     # Selector de suceso ordenado por polarizacion
     opciones_sucesos = {
@@ -182,7 +202,8 @@ with tab_radar:
     seleccion_str = st.selectbox(
         "Seleccionar Acontecimiento Informativo:",
         options=list(opciones_sucesos.keys()),
-        index=0
+        index=0,
+        key="sel_suceso_radar"
     )
 
     idx_seleccionado = opciones_sucesos[seleccion_str]
@@ -272,10 +293,213 @@ with tab_radar:
             st.caption(f"Ideología (Izq/Der): **{n.score_ideologico:+.3f}** | Postura (Condena/Apoyo): **{n.score_tono:+.3f}**")
 
 # --------------------------------------------------------------------------
-# TAB 2: PUNTOS CIEGOS & AGENDA UNILATERAL
+# TAB 2: BATALLA DEL LENGUAJE & ENCUADRE LÉXICO
+# --------------------------------------------------------------------------
+with tab_lexico:
+    st.subheader("2. Batalla del Lenguaje: Elección de Términos (Word Choice)")
+    st.markdown("La forma en que un periódico nombra una realidad modela la percepción del lector. Compara los términos exclusivos que cada cabecera utiliza para el mismo suceso y explora dilemas léxicos en todo el corpus.")
+
+    # PARTE A: Análisis léxico del suceso actualmente seleccionado
+    st.markdown("### A. Vocabulario Distintivo en el Suceso Seleccionado")
+    
+    # Encontrar el SucesoCluster correspondiente al suceso seleccionado
+    suceso_cluster_sel = next(
+        (s for s in resultado_clustering.sucesos_contrastados if s.cluster_id == suceso.cluster_id),
+        None
+    )
+
+    if suceso_cluster_sel:
+        analisis_lex = analizador_lexico.analizar_suceso(suceso_cluster_sel, analizador_framing=analizador, descubrir_automaticos=True)
+
+        # 1. Dilemas lexicos detectados en este suceso
+        if analisis_lex.pares_detectados:
+            st.markdown("#### ⚔️ Dilemas de Encuadre Detectados en este Suceso:")
+            for par in analisis_lex.pares_detectados:
+                with st.container():
+                    st.markdown(f"""
+                    <div class="battle-card">
+                        <h4 style="margin: 0; color: #60A5FA;">Par Contrapuesto: <code>{par.termino_a}</code> vs <code>{par.termino_b}</code></h4>
+                        <p style="margin-top: 0.3rem; color: #94A3B8; font-size: 0.9rem;">
+                            {'🔥 <b>Conflicto Directo:</b> Los medios eligen términos opuestos para relatar el mismo hecho.' if par.es_conflicto_directo else 'ℹ️ Uso asimétrico de encuadre en el suceso.'}
+                        </p>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                    col_pa, col_pb = st.columns(2)
+                    with col_pa:
+                        st.markdown(f"**Medios que usan *{par.termino_a}*:**")
+                        if par.usos_a:
+                            for m, tits in par.usos_a.items():
+                                col_b = COLORES_MEDIOS.get(m, "#64748B")
+                                st.markdown(f'<span class="outlet-badge" style="background-color: {col_b};">{m}</span>', unsafe_allow_html=True)
+                                for t in tits:
+                                    st.caption(f"• {t}")
+                        else:
+                            st.caption("*(Ningún medio usó este término en este suceso)*")
+
+                    with col_pb:
+                        st.markdown(f"**Medios que usan *{par.termino_b}*:**")
+                        if par.usos_b:
+                            for m, tits in par.usos_b.items():
+                                col_b = COLORES_MEDIOS.get(m, "#64748B")
+                                st.markdown(f'<span class="outlet-badge" style="background-color: {col_b};">{m}</span>', unsafe_allow_html=True)
+                                for t in tits:
+                                    st.caption(f"• {t}")
+                        else:
+                            st.caption("*(Ningún medio usó este término en este suceso)*")
+                    st.divider()
+
+        # 2. Pares de Encuadre Descubiertos Automáticamente por IA (No supervisado)
+        if hasattr(analisis_lex, "pares_automaticos") and analisis_lex.pares_automaticos:
+            st.markdown("#### 🤖 Pares Contrapuestos Descubiertos por IA (No Supervisado):")
+            st.caption("El modelo analiza el vocabulario exclusivo de las cabeceras en este suceso y localiza términos con afinidad conceptual pero con posturas o sesgos ideológicos divergentes:")
+
+            for p_auto in analisis_lex.pares_automaticos:
+                col_m_a = COLORES_MEDIOS.get(p_auto.medio_a, "#64748B")
+                col_m_b = COLORES_MEDIOS.get(p_auto.medio_b, "#64748B")
+
+                with st.container():
+                    st.markdown(f"""
+                    <div class="battle-card" style="border-left: 4px solid #A855F7;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.8rem;">
+                            <div style="flex: 1; min-width: 200px;">
+                                <span class="outlet-badge" style="background-color: {col_m_a};">{p_auto.medio_a}</span>
+                                <span style="font-size: 1.25rem; font-weight: 700; color: #F1F5F9; margin-left: 0.5rem;">« {p_auto.termino_a} »</span>
+                            </div>
+                            <div style="color: #A855F7; font-weight: 800; font-size: 1.3rem;">⚡ vs ⚡</div>
+                            <div style="flex: 1; min-width: 200px; text-align: right;">
+                                <span style="font-size: 1.25rem; font-weight: 700; color: #F1F5F9; margin-right: 0.5rem;">« {p_auto.termino_b} »</span>
+                                <span class="outlet-badge" style="background-color: {col_m_b};">{p_auto.medio_b}</span>
+                            </div>
+                        </div>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                    c_m1, c_m2, c_m3, c_m4 = st.columns(4)
+                    c_m1.metric("Afinidad Temática", f"{p_auto.afinidad_semantica*100:.1f}%")
+                    c_m2.metric("Tensión de Encuadre", f"{p_auto.divergencia_encuadre:.2f}")
+                    c_m3.metric("Divergencia Ideológica", f"{p_auto.divergencia_ideologica:.2f}")
+                    c_m4.metric("Divergencia Postura", f"{p_auto.divergencia_postura:.2f}")
+                    st.write("")
+            st.divider()
+
+        # 3. Vocabulario exclusivo de cada medio en este suceso
+        st.markdown("#### 🏷️ Palabras Exclusivas por Cabecera (Términos que sólo usa ese medio en esta historia):")
+        cols_medios_lex = st.columns(len(analisis_lex.medios_presentes))
+
+        for idx_m, medio_m in enumerate(analisis_lex.medios_presentes):
+            with cols_medios_lex[idx_m]:
+                color_m = COLORES_MEDIOS.get(medio_m, "#64748B")
+                st.markdown(f'<span class="outlet-badge" style="background-color: {color_m}; font-size: 0.95rem;">{medio_m}</span>', unsafe_allow_html=True)
+                palabras_ex = analisis_lex.vocabulario_exclusivo.get(medio_m, [])
+                if palabras_ex:
+                    chips_html = "".join([f'<span class="lexical-chip">{p}</span>' for p in palabras_ex])
+                    st.markdown(f'<div style="margin-top: 0.5rem;">{chips_html}</div>', unsafe_allow_html=True)
+                else:
+                    st.caption("*(Sin términos exclusivos significativos)*")
+
+    st.write("")
+    st.divider()
+
+    # PARTE B: Explorador Universal de Pares Léxicos en todo el Corpus
+    st.markdown("### B. Explorador Universal de Pares Contrapuestos en el Corpus")
+    st.markdown("Comprueba cómo se reparten dos palabras antagónicas en las noticias de todas las cabeceras.")
+
+    col_sel_p1, col_sel_p2 = st.columns([2, 1])
+
+    with col_sel_p1:
+        opciones_pares_str = [f"{p[0]}  ⟷  {p[1]}" for p in PARES_LEXICOS_ENCUADRE]
+        par_elegido_str = st.selectbox(
+            "Seleccionar un dilema léxico predeterminado:",
+            options=opciones_pares_str,
+            index=0
+        )
+        idx_par = opciones_pares_str.index(par_elegido_str)
+        t_a_def, t_b_def = PARES_LEXICOS_ENCUADRE[idx_par]
+
+    with col_sel_p2:
+        usar_personalizado = st.checkbox("✍️ Escribir mi propio par de palabras")
+
+    if usar_personalizado:
+        col_in1, col_in2 = st.columns(2)
+        with col_in1:
+            termino_a_input = st.text_input("Término A (ej. 'Huelga'):", value=t_a_def)
+        with col_in2:
+            termino_b_input = st.text_input("Término B (ej. 'Disturbios'):", value=t_b_def)
+    else:
+        termino_a_input = t_a_def
+        termino_b_input = t_b_def
+
+    if termino_a_input and termino_b_input:
+        resultado_par = analizador_lexico.buscar_par_en_corpus(
+            df_corpus,
+            termino_a=termino_a_input.strip(),
+            termino_b=termino_b_input.strip()
+        )
+
+        col_tot1, col_tot2, col_tot3 = st.columns(3)
+        with col_tot1:
+            st.metric(f"Menciones de '{termino_a_input}'", resultado_par["total_a"])
+        with col_tot2:
+            st.metric(f"Menciones de '{termino_b_input}'", resultado_par["total_b"])
+        with col_tot3:
+            balance_str = f"Mayor uso de '{termino_a_input}'" if resultado_par["total_a"] > resultado_par["total_b"] else (f"Mayor uso de '{termino_b_input}'" if resultado_par["total_b"] > resultado_par["total_a"] else "Uso Equitativo")
+            st.metric("Balance General", balance_str)
+
+        # Grafico comparativo de barras
+        df_chart_par = pd.DataFrame(resultado_par["tabla_comparativa"])
+        
+        # Reformatear para Plotly barchart agrupado
+        df_melted = pd.melt(
+            df_chart_par,
+            id_vars=["Medio", "Preferencia"],
+            value_vars=[f"Uso de '{termino_a_input}'", f"Uso de '{termino_b_input}'"],
+            var_name="Término",
+            value_name="Frecuencia"
+        )
+
+        fig_lex = px.bar(
+            df_melted,
+            x="Medio",
+            y="Frecuencia",
+            color="Término",
+            barmode="group",
+            title=f"Batalla del Lenguaje: '{termino_a_input}' vs '{termino_b_input}' por Periódico",
+            color_discrete_sequence=["#3B82F6", "#EF4444"]
+        )
+        fig_lex.update_layout(
+            plot_bgcolor="#0F172A",
+            paper_bgcolor="#0F172A",
+            font=dict(color="#F8FAFC"),
+            height=380
+        )
+        st.plotly_chart(fig_lex, use_container_width=True)
+
+        # Ejemplos reales de titulares
+        col_ej1, col_ej2 = st.columns(2)
+        with col_ej1:
+            st.markdown(f"**Titulares con *'{termino_a_input}'*:**")
+            if resultado_par["ejemplos_a"]:
+                for ej in resultado_par["ejemplos_a"]:
+                    c_badge = COLORES_MEDIOS.get(ej["medio"], "#64748B")
+                    st.markdown(f'<span class="outlet-badge" style="background-color: {c_badge};">{ej["medio"]}</span> {ej["titular"]}', unsafe_allow_html=True)
+            else:
+                st.caption(f"*(No se encontraron titulares con '{termino_a_input}')*")
+
+        with col_ej2:
+            st.markdown(f"**Titulares con *'{termino_b_input}'*:**")
+            if resultado_par["ejemplos_b"]:
+                for ej in resultado_par["ejemplos_b"]:
+                    c_badge = COLORES_MEDIOS.get(ej["medio"], "#64748B")
+                    st.markdown(f'<span class="outlet-badge" style="background-color: {c_badge};">{ej["medio"]}</span> {ej["titular"]}', unsafe_allow_html=True)
+            else:
+                st.caption(f"*(No se encontraron titulares con '{termino_b_input}')*")
+
+# --------------------------------------------------------------------------
+# TAB 3: PUNTOS CIEGOS & AGENDA UNILATERAL
 # --------------------------------------------------------------------------
 with tab_ciegos:
-    st.subheader("2. Puntos Ciegos y Exclusivas (Agenda Setting)")
+    st.subheader("3. Puntos Ciegos y Exclusivas (Agenda Setting)")
     st.markdown("¿De qué temas habla cada medio en solitario que sus rivales eligen ignorar?")
 
     puntos_ciegos = resultado_clustering.puntos_ciegos
@@ -306,7 +530,7 @@ with tab_ciegos:
     st.plotly_chart(fig_bar, use_container_width=True)
 
     # Explorador por medio
-    medio_filtro = st.selectbox("Filtrar por periódico:", options=list(COLORES_MEDIOS.keys()))
+    medio_filtro = st.selectbox("Filtrar por periódico:", options=list(COLORES_MEDIOS.keys()), key="sel_medio_ciegos")
     historias_medio = [s for s in puntos_ciegos if s.medios_presentes[0] == medio_filtro]
 
     st.write(f"Mostrando **{len(historias_medio)}** temas cubiertos exclusivamente por **{medio_filtro}**:")
@@ -320,10 +544,10 @@ with tab_ciegos:
                     st.markdown(f"[Leer en {medio_filtro}]({notic['enlace']})")
 
 # --------------------------------------------------------------------------
-# TAB 3: INGESTA RSS EN DIRECTO
+# TAB 4: INGESTA RSS EN DIRECTO
 # --------------------------------------------------------------------------
 with tab_ingesta:
-    st.subheader("3. Actualización de Feeds RSS en Directo")
+    st.subheader("4. Actualización de Feeds RSS en Directo")
     st.markdown("Descarga las últimas portadas en tiempo real y agrégalas incrementalmente al corpus con deduplicación criptográfica SHA-256.")
 
     if st.button("🚀 Lanzar Recolección RSS Ahora", type="primary"):
@@ -339,10 +563,10 @@ with tab_ingesta:
                 st.warning("No se pudieron descargar nuevas noticias en este momento.")
 
 # --------------------------------------------------------------------------
-# TAB 4: METODOLOGÍA & TRANSPARENCIA
+# TAB 5: METODOLOGÍA & TRANSPARENCIA
 # --------------------------------------------------------------------------
 with tab_metodologia:
-    st.subheader("4. Metodología de Ciencia de Datos (Cero Cajas Negras)")
+    st.subheader("5. Metodología de Ciencia de Datos (Cero Cajas Negras)")
     st.markdown(r"""
     Esta plataforma aplica procesamiento de lenguaje natural y álgebra lineal transparente sin sesgos de modelo opaco:
 
@@ -356,9 +580,13 @@ with tab_metodologia:
     3. **Proyección en Ejes Semánticos Universales:**  
        - **Eje X (Ideológico):** $-1.0$ (Izquierda / Progresismo / Derechos humanos) $\leftrightarrow$ $+1.0$ (Derecha / Conservadurismo / Seguridad y orden).  
        - **Eje Y (Postura):** $-1.0$ (Condena / Rechazo / Indignación) $\leftrightarrow$ $+1.0$ (Apoyo / Respaldo / Legitimación).  
-       La posición de cada noticia es el producto escalar: $	ext{score} = \langle ec{e}_{	ext{noticia}}, ec{v}_{	ext{eje}} angle$.  
-       Este diseño es universal y permite analizar tanto **temas nacionales** (amnistía, vivienda, corrupción) como **conflictos internacionales** (Guerra de Gaza, OTAN, geopolítica).
+       La posición de cada noticia es el producto escalar: $	ext{score} = \langle ec{e}_{	ext{noticia}}, ec{v}_{	ext{eje}} 
+angle$.
 
-    4. **Índice de Polarización del Suceso:**  
+    4. **Batalla del Lenguaje & Encuadre Léxico (Dueling Lexicons):**  
+       - **Vocabulario Exclusivo:** Palabras significativas que una cabecera elige y que ningún otro medio utiliza al relatar el mismo acontecimiento.  
+       - **Dilemas de Encuadre:** Detección de pares antagónicos (e.g., *Huelga* vs *Disturbios*, *Inmigrantes* vs *Invasión*, *Desahucio* vs *Lanzamiento*).
+
+    5. **Índice de Polarización del Suceso:**  
        Calculado como la distancia euclídea media entre los centroides editoriales de las cabeceras que cubren el mismo acontecimiento.
     """)

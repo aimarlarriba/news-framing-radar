@@ -22,3 +22,12 @@ def test_health_endpoint():
     data = response.json()
     assert data["status"] == "healthy"
     assert "total_noticias" in data
+
+
+def test_comparar_lexico_endpoint():
+    response = client.get("/api/lexico/comparar?termino_a=Huelga&termino_b=Disturbios")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["termino_a"] == "Huelga"
+    assert data["termino_b"] == "Disturbios"
+    assert "tabla_comparativa" in data

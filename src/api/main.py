@@ -3,17 +3,19 @@ src/api/main.py
 API REST de Alto Rendimiento para News Framing Radar construida con FastAPI.
 
 Endpoints:
-- GET  /                  : Informacion de la API y documentacion interactiva.
-- GET  /api/health        : Estado de salud y metricas del corpus en disco.
-- GET  /api/sucesos       : Lista de sucesos contrastados con polarizacion y coordenadas 2D.
-- GET  /api/puntos-ciegos : Lista de coberturas unilaterales y temas exclusivos por medio.
-- POST /api/recolectar    : Dispara la recoleccion incremental de los feeds RSS en vivo.
+- GET  /                           : Informacion de la API y documentacion interactiva.
+- GET  /api/health                 : Estado de salud y metricas del corpus en disco.
+- GET  /api/sucesos                : Lista de sucesos contrastados con polarizacion y coordenadas 2D.
+- GET  /api/sucesos/{cluster_id}/lexico: Analisis lexico y batalla del lenguaje para un suceso concreto.
+- GET  /api/lexico/comparar        : Comparador de pares lexicos contrapuestos (ej. Huelga vs Disturbios).
+- GET  /api/puntos-ciegos          : Lista de coberturas unilaterales y temas exclusivos por medio.
+- POST /api/recolectar             : Dispara la recoleccion incremental de los feeds RSS en vivo.
 """
 
 from pathlib import Path
 import sys
 from typing import Any, Dict, List, Optional
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 import pandas as pd
 
@@ -22,15 +24,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.config import NOTICIAS_PARQUET
+from src.config import NOTICIAS_PARQUET, PARES_LEXICOS_ENCUADRE
 from src.data.rss_collector import ColectorRSS
 from src.features.story_clusterer import AgrupadorSucesos, ResultadoAgrupamiento
+from src.features.lexical_framing import AnalizadorLexico
 from src.models.framing_analyzer import AnalizadorEncuadre, SucesoAnalizado
 
 app = FastAPI(
     title="News Framing Radar API",
-    description="Auditoria algoritmica de sesgo, encuadre y polarizacion en la prensa digital espanola.",
-    version="1.0.0",
+    description="Auditoria algoritmica de sesgo, encuadre editorial, polarizacion y batalla del lenguaje en prensa digital.",
+    version="1.1.0",
     docs_url="/docs",
     redoc_url="/redoc"
 )
@@ -47,11 +50,12 @@ app.add_middleware(
 # Cache en memoria para evitar recomputar innecesariamente
 _cache_agrupamiento: Optional[ResultadoAgrupamiento] = None
 _cache_analizados: Optional[List[SucesoAnalizado]] = None
+_cache_df: Optional[pd.DataFrame] = None
 
 
 def obtener_datos_procesados(forzar_recarga: bool = False):
     """Carga los datos y ejecuta el pipeline de agrupamiento y encuadre si no estan en cache."""
-    global _cache_agrupamiento, _cache_analizados
+    global _cache_agrupamiento, _cache_analizados, _cache_df, _cache_analizador_modelo
 
     if not NOTICIAS_PARQUET.exists():
         raise HTTPException(
@@ -59,25 +63,30 @@ def obtener_datos_procesados(forzar_recarga: bool = False):
             detail="No se ha encontrado el archivo de noticias procesadas. Ejecuta /api/recolectar primero."
         )
 
-    if _cache_analizados is None or forzar_recarga:
+    if _cache_analizados is None or _cache_df is None or forzar_recarga:
         df = pd.read_parquet(NOTICIAS_PARQUET)
+        df["medio"] = df["medio"].replace({"El Pais": "El País"})
+        _cache_df = df
+
         agrupador = AgrupadorSucesos()
         _cache_agrupamiento = agrupador.procesar(df)
 
         analizador = AnalizadorEncuadre()
         _cache_analizados = analizador.analizar_todos(_cache_agrupamiento.sucesos_contrastados)
+        _cache_analizador_modelo = analizador
 
-    return _cache_agrupamiento, _cache_analizados
+    return _cache_agrupamiento, _cache_analizados, _cache_df
 
 
 @app.get("/", tags=["Info"])
 def root():
     return {
         "proyecto": "News Framing Radar",
-        "descripcion": "Auditoria de encuadre y polarizacion mediatica en tiempo real",
-        "version": "1.0.0",
+        "descripcion": "Auditoria de encuadre, polarizacion y batalla del lenguaje en tiempo real",
+        "version": "1.1.0",
         "docs": "/docs",
-        "medios_monitorizados": ["El Pais", "El Mundo", "ABC", "elDiario.es"]
+        "medios_monitorizados": ["El País", "El Mundo", "ABC", "elDiario.es"],
+        "pares_lexicos_configurados": len(PARES_LEXICOS_ENCUADRE)
     }
 
 
@@ -103,7 +112,7 @@ def health():
 @app.get("/api/sucesos", tags=["Sucesos & Polarizacion"])
 def listar_sucesos():
     """Devuelve los sucesos contrastados cubiertos por >= 2 medios ordenados por polarizacion."""
-    _, sucesos_analizados = obtener_datos_procesados()
+    _, sucesos_analizados, _ = obtener_datos_procesados()
     return {
         "total_sucesos": len(sucesos_analizados),
         "sucesos": [
@@ -131,10 +140,67 @@ def listar_sucesos():
     }
 
 
+@app.get("/api/sucesos/{cluster_id}/lexico", tags=["Encuadre Léxico"])
+def analizar_lexico_suceso(cluster_id: int):
+    """Devuelve el vocabulario exclusivo y los dilemas de encuadre detectados para un suceso especifico."""
+    agrupamiento, _, _ = obtener_datos_procesados()
+    todos = agrupamiento.sucesos_contrastados + agrupamiento.puntos_ciegos
+    suceso = next((s for s in todos if s.cluster_id == cluster_id), None)
+
+    if suceso is None:
+        raise HTTPException(status_code=404, detail=f"Suceso con cluster_id={cluster_id} no encontrado.")
+
+    analizador_lexico = AnalizadorLexico()
+    analizador_framing = _cache_analizador_modelo
+    analisis = analizador_lexico.analizar_suceso(suceso, analizador_framing=analizador_framing, descubrir_automaticos=True)
+
+    return {
+        "cluster_id": cluster_id,
+        "titulo": analisis.titulo_representativo,
+        "medios_presentes": analisis.medios_presentes,
+        "vocabulario_exclusivo": analisis.vocabulario_exclusivo,
+        "pares_detectados": [
+            {
+                "termino_a": p.termino_a,
+                "termino_b": p.termino_b,
+                "usos_a": p.usos_a,
+                "usos_b": p.usos_b,
+                "es_conflicto_directo": p.es_conflicto_directo
+            }
+            for p in analisis.pares_detectados
+        ],
+        "pares_automaticos": [
+            {
+                "medio_a": p.medio_a,
+                "termino_a": p.termino_a,
+                "medio_b": p.medio_b,
+                "termino_b": p.termino_b,
+                "afinidad_semantica": p.afinidad_semantica,
+                "divergencia_encuadre": p.divergencia_encuadre,
+                "divergencia_ideologica": p.divergencia_ideologica,
+                "divergencia_postura": p.divergencia_postura,
+                "score": p.score
+            }
+            for p in analisis.pares_automaticos
+        ]
+    }
+
+
+@app.get("/api/lexico/comparar", tags=["Encuadre Léxico"])
+def comparar_terminos_corpus(
+    termino_a: str = Query(..., description="Primer termino del par (ej. 'Huelga' o 'Inmigrantes')"),
+    termino_b: str = Query(..., description="Segundo termino contrapuesto (ej. 'Disturbios' o 'Invasion')")
+):
+    """Compara el uso de dos terminos enfrentados a traves de todo el corpus de noticias."""
+    _, _, df = obtener_datos_procesados()
+    analizador_lexico = AnalizadorLexico()
+    return analizador_lexico.buscar_par_en_corpus(df, termino_a, termino_b)
+
+
 @app.get("/api/puntos-ciegos", tags=["Puntos Ciegos & Agenda"])
 def listar_puntos_ciegos():
     """Devuelve los temas cubiertos en exclusiva por un unico medio (agenda unilateral)."""
-    agrupamiento, _ = obtener_datos_procesados()
+    agrupamiento, _, _ = obtener_datos_procesados()
     ciegos = agrupamiento.puntos_ciegos
 
     resumen_por_medio = {}
@@ -165,7 +231,7 @@ def listar_puntos_ciegos():
 def recolectar_en_vivo(background_tasks: BackgroundTasks):
     """Lanza la recoleccion incremental de los RSS en segundo plano y actualiza el corpus."""
     def tarea_recoleccion():
-        global _cache_agrupamiento, _cache_analizados
+        global _cache_agrupamiento, _cache_analizados, _cache_df, _cache_analizador_modelo
         colector = ColectorRSS()
         nuevas = colector.recolectar_todas()
         if nuevas:
@@ -173,6 +239,8 @@ def recolectar_en_vivo(background_tasks: BackgroundTasks):
             # Invalidar cache
             _cache_agrupamiento = None
             _cache_analizados = None
+            _cache_df = None
+            _cache_analizador_modelo = None
 
     background_tasks.add_task(tarea_recoleccion)
     return {
