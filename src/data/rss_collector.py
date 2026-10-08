@@ -1,24 +1,46 @@
 """
 src/data/rss_collector.py
-Modulo de Ingesta y Limpieza de Datos (Data Engineering):
-Recolecta en tiempo real las noticias publicadas en los canales RSS de las principales
-cabeceras de prensa espanola, con soporte para:
-  - Deduplicacion incremental automatica mediante hash criptografico (SHA-256 de URL).
-  - Deteccion y etiquetado de teletipos de agencia sindicados (EFE, Europa Press, Servimedia).
-  - Almacenamiento dual columnar optimizado (.parquet) y de consulta (.csv).
+Modulo de Ingestion de Datos: Colector RSS de Prensa Digital Espanola.
+
+Medios monitorizados:
+- El Pais (Nacional)
+- El Mundo (Espana)
+- ABC (Espana)
+- elDiario.es (Politica)
+
+Caracteristicas:
+- Deteccion automatica de cables de agencias de noticias (EFE, Europa Press, etc.)
+- Deduplicacion incremental basada en hashes SHA-256 de URLs/titulares
+- Exportacion dual sincronizada (.parquet y .csv) sin duplicados
+- Configuracion centralizada en src.config
 """
 
-import hashlib
-import os
-import re
 from dataclasses import asdict, dataclass
 from datetime import datetime
+import hashlib
+import os
+from pathlib import Path
+import re
+import sys
 from typing import Dict, List, Optional, Set, Tuple
 
+# Permitir ejecucion directa como script y como paquete modular
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from bs4 import BeautifulSoup
 import feedparser
 import pandas as pd
 import requests
-from bs4 import BeautifulSoup
+
+from src.config import (
+    DATA_PROCESSED_DIR,
+    FEEDS_CONFIG,
+    NOTICIAS_CSV,
+    NOTICIAS_PARQUET,
+    USER_AGENT,
+)
 
 
 @dataclass
@@ -37,27 +59,10 @@ class Noticia:
 
 
 class ColectorRSS:
-    FEEDS_PREDETERMINADOS = {
-        "El País": {
-            "url": "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/espana/portada",
-            "seccion": "España / Política"
-        },
-        "El Mundo": {
-            "url": "https://e00-elmundo.uecdn.es/elmundo/rss/espana.xml",
-            "seccion": "España"
-        },
-        "ABC": {
-            "url": "https://www.abc.es/rss/2.0/espana/",
-            "seccion": "España"
-        },
-        "elDiario.es": {
-            "url": "https://www.eldiario.es/rss/politica/",
-            "seccion": "Política"
-        }
-    }
+    FEEDS_PREDETERMINADOS = FEEDS_CONFIG
 
     HEADERS = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        "User-Agent": USER_AGENT
     }
 
     PATRON_AGENCIAS = re.compile(
@@ -80,7 +85,6 @@ class ColectorRSS:
         if not html_o_texto:
             return ""
         texto = BeautifulSoup(html_o_texto, "html.parser").get_text(separator=" ", strip=True)
-        # Limpiar coletillas habituales de los feeds
         texto = re.sub(r"\bLeer(?:\s+m[aá]s)?$", "", texto, flags=re.IGNORECASE).strip()
         texto = re.sub(r"\s+", " ", texto).strip()
         return texto
@@ -90,7 +94,6 @@ class ColectorRSS:
         Detecta si una noticia procede de un teletipo de agencia de noticias
         (EFE, Europa Press, etc.) para evitar atribuir sesgo propio a contenido sindicado.
         """
-        # Comprobar entradilla (donde suelen poner la firma de cabecera) y titular
         coincidencia = self.PATRON_AGENCIAS.search(entradilla[:120]) or self.PATRON_AGENCIAS.search(titular)
         if coincidencia:
             nombre = coincidencia.group(1).upper()
@@ -131,7 +134,6 @@ class ColectorRSS:
                 noticia_id = self.generar_id(enlace, titular)
                 es_agencia, agencia = self.detectar_agencia(titular, entradilla)
 
-                # Texto optimizado para embeddings semanticos (SBERT)
                 if entradilla:
                     texto_analisis = f"{titular}. {entradilla}"
                 else:
@@ -162,7 +164,7 @@ class ColectorRSS:
         """Recolecta noticias de todas las cabeceras configuradas."""
         todas: List[Noticia] = []
         print("\n=======================================================")
-        print("   RECOLECTOR RSS INCREMENTAL - PRENSA ESPAÑOLA")
+        print("   RECOLECTOR RSS INCREMENTAL - PRENSA ESPANOLA")
         print("=======================================================")
         for medio, conf in self.feeds.items():
             noticias = self.recolectar_medio(medio, conf)
@@ -174,7 +176,8 @@ class ColectorRSS:
     def guardar_incremental(
         self,
         noticias: List[Noticia],
-        ruta_base: str = "data/processed/noticias"
+        ruta_parquet: Optional[Path] = None,
+        ruta_csv: Optional[Path] = None
     ) -> pd.DataFrame:
         """
         Guarda las noticias de forma incremental (sin duplicados):
@@ -182,23 +185,22 @@ class ColectorRSS:
         - Descarta las que ya tengan el mismo ID.
         - Concatena las nuevas y guarda en .parquet y .csv.
         """
-        ruta_parquet = f"{ruta_base}.parquet"
-        ruta_csv = f"{ruta_base}.csv"
-        os.makedirs(os.path.dirname(ruta_base), exist_ok=True)
+        p_parquet = Path(ruta_parquet) if ruta_parquet else NOTICIAS_PARQUET
+        p_csv = Path(ruta_csv) if ruta_csv else NOTICIAS_CSV
+        p_parquet.parent.mkdir(parents=True, exist_ok=True)
 
         df_nuevas = pd.DataFrame([asdict(n) for n in noticias])
 
-        if os.path.exists(ruta_parquet):
+        if p_parquet.exists():
             try:
-                df_existente = pd.read_parquet(ruta_parquet)
+                df_existente = pd.read_parquet(p_parquet)
                 ids_existentes: Set[str] = set(df_existente["id"])
-                # Filtrar solo aquellas cuyo id no este en la base de datos
                 df_a_insertar = df_nuevas[~df_nuevas["id"].isin(ids_existentes)]
                 duplicadas = len(df_nuevas) - len(df_a_insertar)
                 
                 if len(df_a_insertar) > 0:
                     df_final = pd.concat([df_existente, df_a_insertar], ignore_index=True)
-                    print(f"[INCREMENTAL] {len(df_a_insertar)} noticias NUEVAS añadidas ({duplicadas} ya existían).")
+                    print(f"[INCREMENTAL] {len(df_a_insertar)} noticias NUEVAS anadidas ({duplicadas} ya existian).")
                 else:
                     df_final = df_existente
                     print(f"[INCREMENTAL] 0 noticias nuevas. Todas las {len(df_nuevas)} ya estaban registradas.")
@@ -207,14 +209,13 @@ class ColectorRSS:
                 df_final = df_nuevas
         else:
             df_final = df_nuevas
-            print(f"[CREACIÓN] Base de datos inicial creada con {len(df_final)} noticias.")
+            print(f"[CREACION] Base de datos inicial creada con {len(df_final)} noticias.")
 
-        # Guardar en formato columnar optimizado (Parquet) y CSV para inspeccion
-        df_final.to_parquet(ruta_parquet, index=False, engine="pyarrow")
-        df_final.to_csv(ruta_csv, index=False, encoding="utf-8")
+        df_final.to_parquet(p_parquet, index=False, engine="pyarrow")
+        df_final.to_csv(p_csv, index=False, encoding="utf-8")
         print(f"[OK] Persistencia completa:")
-        print(f"     • Parquet: {ruta_parquet} ({len(df_final)} filas totales)")
-        print(f"     • CSV:     {ruta_csv}")
+        print(f"       Parquet: {p_parquet} ({len(df_final)} filas totales)")
+        print(f"       CSV:     {p_csv}")
         return df_final
 
 
@@ -222,9 +223,7 @@ def main():
     colector = ColectorRSS()
     noticias = colector.recolectar_todas()
     if noticias:
-        df = colector.guardar_incremental(noticias, ruta_base="data/processed/noticias")
-        
-        # Resumen de cabeceras y agencias
+        df = colector.guardar_incremental(noticias)
         print("\n--- RESUMEN DE LA BASE DE DATOS ---")
         print(df.groupby(["medio", "es_agencia"]).size().unstack(fill_value=0).rename(
             columns={False: "Editoriales Propias", True: "Teletipos de Agencia"}
