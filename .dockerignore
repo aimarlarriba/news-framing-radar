@@ -1,0 +1,17 @@
+.git
+.gitignore
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+*.log
+*.tmp
+.cache
+.pytest_cache
+htmlcov
+.venv
+env/
+venv/
+.idea
+.vscode
+scratch/

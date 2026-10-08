@@ -1,14 +1,13 @@
 """
 src/models/framing_analyzer.py
-Modulo de Analisis de Encuadre (Framing) y Polarizacion Mediatica.
+Modulo de Analisis de Encuadre Editorial (Framing) y Polarizacion Multimedio.
 
-Objetivo:
-Proyectar las noticias de cada suceso sobre dos ejes semanticos fundamentales:
-- Eje X (Ideologico): Pro-Gobierno / Progresista <---> Oposicion / Conservador
-- Eje Y (Tono Moral): Alarma / Conflicto / Escandalo <---> Estabilidad / Normalidad
+Calcula la proyeccion cartesiana 2D de las noticias sobre dos ejes universales:
+- Eje X (Ideologico): -1.0 = Izquierda / Progresismo <---> +1.0 = Derecha / Conservadurismo
+- Eje Y (Postura):    -1.0 = Condena / Rechazo / Censura <---> +1.0 = Apoyo / Respaldo / Legitimacion
 
-Calcula el Indice de Polarizacion del Suceso como la distancia euclidea media
-entre las coberturas editoriales de los distintos medios (El Pais, El Mundo, ABC, elDiario.es).
+Calcula el Indice de Polarizacion Multimedio como la divergencia euclidea media
+entre los centroides editoriales de las distintas cabeceras.
 """
 
 from collections import defaultdict
@@ -26,10 +25,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.config import (
-    POLO_ALARMA,
-    POLO_ESTABILIDAD,
-    POLO_GOBIERNISTA,
-    POLO_OPOSICION,
+    POLO_IZQUIERDA,
+    POLO_DERECHA,
+    POLO_CONDENA,
+    POLO_APOYO,
     SBERT_MODEL_NAME,
 )
 from src.features.story_clusterer import SucesoCluster
@@ -40,8 +39,8 @@ class NoticiaEncuadre:
     id: str
     medio: str
     titular: str
-    score_ideologico: float  # Coordenada X (-1.0 = Pro-Gobierno, +1.0 = Oposicion)
-    score_tono: float        # Coordenada Y (-1.0 = Estabilidad/Calma, +1.0 = Alarma/Crisis)
+    score_ideologico: float  # Coordenada X (-1.0 = Izquierda / Progresismo, +1.0 = Derecha / Conservadurismo)
+    score_tono: float        # Coordenada Y (-1.0 = Condena / Rechazo, +1.0 = Apoyo / Respaldo)
 
 
 @dataclass
@@ -65,16 +64,18 @@ class AnalizadorEncuadre:
         self.modelo = SentenceTransformer(nombre_modelo)
 
         # Construccion de los vectores directores unitarios en R^384
-        # Eje X: Positivo = Oposicion, Negativo = Gobiernista
+        # Eje X: Positivo = Derecha / Conservadurismo, Negativo = Izquierda / Progresismo
         self.eje_ideologico = self.crear_vector_eje(
-            polo_positivo=POLO_OPOSICION,
-            polo_negativo=POLO_GOBIERNISTA
+            polo_positivo=POLO_DERECHA,
+            polo_negativo=POLO_IZQUIERDA
         )
-        # Eje Y: Positivo = Alarma/Conflicto, Negativo = Estabilidad/Calma
+        # Eje Y: Positivo = Apoyo / Respaldo / Legitimacion, Negativo = Condena / Rechazo / Censura
         self.eje_tono = self.crear_vector_eje(
-            polo_positivo=POLO_ALARMA,
-            polo_negativo=POLO_ESTABILIDAD
+            polo_positivo=POLO_APOYO,
+            polo_negativo=POLO_CONDENA
         )
+        # Alias para semantica de postura
+        self.eje_postura = self.eje_tono
 
     @staticmethod
     def normalizar(v: np.ndarray) -> np.ndarray:
@@ -178,21 +179,11 @@ if __name__ == "__main__":
         if resultado.sucesos_contrastados:
             print(f"Analizando encuadre y polarizacion sobre {len(resultado.sucesos_contrastados)} sucesos contrastados...\n")
             analizador = AnalizadorEncuadre()
-            sucesos_analizados = analizador.analizar_todos(resultado.sucesos_contrastados)
+            analizados = analizador.analizar_todos(resultado.sucesos_contrastados)
 
-            print("================================================================================")
-            print("   RANKING DE SUCESOS POR INDICE DE POLARIZACION MEDIATICA (DE MAYOR A MENOR)   ")
-            print("================================================================================\n")
-
-            for rank, s in enumerate(sucesos_analizados, 1):
-                ents_txt = f"[{', '.join(s.entidades_nucleares)}]" if s.entidades_nucleares else ""
-                print(f"#{rank:02d} | Polarizacion: {s.indice_polarizacion:.4f} | {s.titulo_representativo[:65]}... {ents_txt}")
-                print(f"     Medios presentes ({len(s.medios_presentes)}): {', '.join(s.medios_presentes)}")
-                print("     Posicionamiento editorial en el plano (X: Ideologia | Y: Tono):")
-                for medio, (x, y) in s.coordenadas_por_medio.items():
-                    etiqueta_x = "Oposicion" if x > 0 else "Gobierno "
-                    etiqueta_y = "Alarma/Crisis" if y > 0 else "Estabilidad  "
-                    print(f"       * {medio:<12}: X={x:+0.3f} ({etiqueta_x}) | Y={y:+0.3f} ({etiqueta_y})")
-                print()
-    else:
-        print("No se encuentra el archivo de noticias procesadas.")
+            for i, s in enumerate(analizados[:5], 1):
+                print(f"Suceso #{i} | Polarizacion: {s.indice_polarizacion:.4f}")
+                print(f"  Titulo: {s.titulo_representativo}")
+                print(f"  Medios: {s.medios_presentes}")
+                print(f"  Coordenadas: {s.coordenadas_por_medio}")
+                print("-" * 60)

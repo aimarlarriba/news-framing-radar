@@ -25,7 +25,7 @@ NOTICIAS_CSV = DATA_PROCESSED_DIR / "noticias.csv"
 # FUENTES RSS Y CONFIGURACION DE INGESTA
 # ==========================================
 FEEDS_CONFIG: Dict[str, Dict[str, str]] = {
-    "El Pais": {
+    "El País": {
         "url": "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/section/espana/portada",
         "seccion": "Espana / Politica",
     },
@@ -57,40 +57,52 @@ DEFAULT_MIN_OUTLETS = 2          # Minimo de medios distintos para validar un su
 DEFAULT_LINKAGE = "average"       # Criterio de enlace jerarquico validado en benchmark
 DEFAULT_METRIC = "precomputed"
 
-# Entidades y terminos ubicuos en cronica politica y judicial espanola
+# Entidades y terminos ubicuos en cronica politica, judicial e internacional
 # (Evitan falsos puentes en el clustering)
 UBIQUITOUS_ENTITIES: Set[str] = {
     # Partidos y bloques
-    "PP", "PSOE", "Vox", "Sumar", "Podemos",
-    # Instituciones del Estado y tribunales
-    "Gobierno", "Moncloa", "Espana", "Estado", "Nacional", "Congreso", "Senado",
-    "Fiscalia", "Fiscal", "Juez", "Jueza", "Justicia", "Tribunal", "Audiencia",
-    "Supremo", "Constitucional", "Ministerio", "Publico", "Anticorrupcion", "Penal",
-    "Generalitat", "Autonomica", "Comunidad", "Policia", "Guardia", "Civil",
-    # Palabras comunes con mayuscula en titulares
+    "PP", "PSOE", "Vox", "Sumar", "Podemos", "Junts", "ERC", "Bildu", "PNV",
+    # Instituciones del Estado y tribunales (con y sin tildes)
+    "Gobierno", "Moncloa", "Espana", "España", "Estado", "Nacional", "Congreso", "Senado",
+    "Fiscalia", "Fiscalía", "Fiscal", "Juez", "Jueza", "Justicia", "Tribunal", "Audiencia",
+    "Supremo", "Constitucional", "Ministerio", "Publico", "Público", "Anticorrupcion", "Anticorrupción", "Penal",
+    "Generalitat", "Autonomica", "Autonómica", "Comunidad", "Policia", "Policía", "Guardia", "Civil",
+    # Ciudades y regiones hiperfrecuentes
+    "Madrid", "Barcelona", "Bruselas",
+    # Palabras comunes con mayuscula en titulares de prensa
     "El", "La", "Los", "Las", "Un", "Una", "En", "De", "Del", "Por", "Para", "Con", 
-    "Sin", "Sobre", "Tras", "Hacia", "Desde", "Hoy", "Ayer", "Manana", "Ultima", "Hora",
-    "Directo", "Texto", "Integro", "Consulte", "Vea", "Video", "Presidente", "Lider",
+    "Sin", "Sobre", "Tras", "Hacia", "Desde", "Hoy", "Ayer", "Manana", "Mañana", "Ultima", "Última", "Hora",
+    "Directo", "Texto", "Integro", "Íntegro", "Consulte", "Vea", "Video", "Vídeo", "Presidente", "Lider", "Líder",
     "Ministro", "Ministra"
 }
 
 # ==========================================
 # EJES SEMANTICOS DE ENCUADRE (FRAMING AXES)
 # ==========================================
-POLO_GOBIERNISTA = (
-    "justicia fiscal, derechos sociales, avances progresistas, estado del bienestar, "
-    "acuerdo de legislatura, dialogo parlamentario, politicas publicas"
+# EJE X: Ideologia (-1.0 = Izquierda / Progresismo <---> +1.0 = Derecha / Conservadurismo)
+POLO_IZQUIERDA = (
+    "izquierda, progresismo, derechos humanos, pacifismo, alto el fuego, victimas civiles, "
+    "justicia social, servicios publicos, igualdad, ayuda humanitaria, derecho a la vivienda, "
+    "no a la guerra, proteccion social, solidaridad, legalidad internacional"
 )
-POLO_OPOSICION = (
-    "cesiones a independentistas, asfixia fiscal, corrupcion, crisis institucional, "
-    "gobierno debil, desgaste de Sanchez, ruptura constitucional"
+POLO_DERECHA = (
+    "derecha, conservadurismo, seguridad nacional, orden publico, legalidad, libre mercado, "
+    "defensa y soberania, antiterrorismo, firmeza institucional, iniciativa privada, "
+    "tradicion, propiedad privada, aliados occidentales, defensa militar"
 )
 
-POLO_ALARMA = (
-    "caos, amenaza, colapso, escandalo, crisis grave, ruina, asfixia, "
-    "conflicto, crispacion institucional, alarma social"
+# EJE Y: Postura / Tono Valorativo (-1.0 = Condena / Rechazo <---> +1.0 = Apoyo / Respaldo)
+POLO_CONDENA = (
+    "condena, rechazo, denuncia, critica severa, indignacion, censura, reproche, "
+    "acusacion, delito, protesta, oposicion frontal, repulsa, abuso, escandalo"
 )
-POLO_ESTABILIDAD = (
-    "normalidad, estabilidad, tramite institucional, acuerdo pacifico, "
-    "proteccion ciudadana, garantias juridicas, calma, gestion tecnica"
+POLO_APOYO = (
+    "apoyo, respaldo, celebracion, aplauso, defensa publica, visto bueno, aprobacion, "
+    "consenso, exito, acuerdo, legitimacion, reconocimiento, aval, colaboracion"
 )
+
+# Compatibilidad hacia atras
+POLO_GOBIERNISTA = POLO_IZQUIERDA
+POLO_OPOSICION = POLO_DERECHA
+POLO_ALARMA = POLO_CONDENA
+POLO_ESTABILIDAD = POLO_APOYO

@@ -14,6 +14,16 @@ torch>=2.2.0
 scipy>=1.12.0
 scikit-learn>=1.4.0
 
-# Visualizacion
+# Visualizacion & Analisis
 matplotlib>=3.8.0
 seaborn>=0.13.0
+plotly>=5.20.0
+
+# API Backend & Dashboard
+fastapi>=0.110.0
+uvicorn>=0.28.0
+streamlit>=1.32.0
+
+# Testing
+pytest>=8.0.0
+httpx>=0.27.0
