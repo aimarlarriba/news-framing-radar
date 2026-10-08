@@ -36,7 +36,7 @@ htmlcov/
 
 # Model caches (HuggingFace / PyTorch)
 .cache/
-models/
+/models/
 checkpoints/
 
 # Data policy: no versionar volcados de datos en Git
