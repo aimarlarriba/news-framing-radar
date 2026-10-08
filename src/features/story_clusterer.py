@@ -6,6 +6,10 @@ Objetivo:
 Identificar grupos de noticias que cubren el MISMO acontecimiento informativo
 a partir de representaciones densas con Sentence-BERT y una regla explicable de
 restriccion de entidades clave (Constrained Clustering).
+
+Clasificacion de salida:
+- sucesos_contrastados: cubiertos por >= 2 cabeceras distintas (aptos para medir polarizacion y sesgo).
+- puntos_ciegos: cubiertos por 1 unica cabecera (exclusivas, agenda unilateral o silencios mediaticos).
 """
 
 from collections import Counter
@@ -45,6 +49,12 @@ class SucesoCluster:
     noticias: List[Dict]
 
 
+@dataclass
+class ResultadoAgrupamiento:
+    sucesos_contrastados: List[SucesoCluster]  # >= min_medios_distintos (debate cruzado para radar 2D)
+    puntos_ciegos: List[SucesoCluster]         # 1 solo medio (cobertura unilateral / exclusivas / agenda)
+
+
 class AgrupadorSucesos:
     def __init__(
         self,
@@ -56,7 +66,7 @@ class AgrupadorSucesos:
         """
         :param nombre_modelo: Modelo de Sentence-BERT optimizado para espanol.
         :param umbral_distancia: Distancia maxima para unir dos noticias en el mismo suceso.
-        :param min_medios_distintos: Filtro de negocio: minimo de medios diferentes para validar el suceso.
+        :param min_medios_distintos: Filtro de negocio: minimo de medios diferentes para validar el suceso contrastado.
         :param linkage: Metodo de enlace jerarquico ('average' validado optimo en benchmark).
         """
         self.modelo = SentenceTransformer(nombre_modelo)
@@ -121,50 +131,59 @@ class AgrupadorSucesos:
         )
         return clustering.fit_predict(matriz_distancias)
 
-    def extraer_sucesos_validos(
+    def extraer_sucesos(
         self,
         df_noticias: pd.DataFrame,
         etiquetas_clusters: np.ndarray
-    ) -> List[SucesoCluster]:
+    ) -> ResultadoAgrupamiento:
         """
-        Paso 3: Asigna cada noticia a su cluster y filtra aplicando la regla de diseno:
-        Solo se consideran 'sucesos validos' aquellos donde len(set(medios)) >= min_medios_distintos.
+        Paso 3: Asigna cada noticia a su cluster y clasifica en:
+        - sucesos_contrastados: cubiertos por >= min_medios_distintos (debate cruzado para analisis de sesgo).
+        - puntos_ciegos: cubiertos por 1 unico medio (agenda unilateral / exclusivas / temas silenciados).
         """
         df = df_noticias.copy()
         df["cluster_id"] = etiquetas_clusters
 
-        sucesos: List[SucesoCluster] = []
+        contrastados: List[SucesoCluster] = []
+        puntos_ciegos: List[SucesoCluster] = []
 
         for c_id, grupo in df.groupby("cluster_id"):
             medios = grupo["medio"].unique().tolist()
-            if len(medios) >= self.min_medios_distintos:
-                # Entidades mas representativas del cluster
-                ents_grupo = [self.extraer_entidades_clave(t) for t in grupo["titular"]]
-                conteo = Counter([e for s in ents_grupo for e in s])
-                entidades_nucleares = [e for e, c in conteo.most_common(5) if c >= max(1, len(grupo) // 2)]
+            ents_grupo = [self.extraer_entidades_clave(t) for t in grupo["titular"]]
+            conteo = Counter([e for s in ents_grupo for e in s])
+            entidades_nucleares = [e for e, c in conteo.most_common(5) if c >= max(1, len(grupo) // 2)]
 
-                suceso = SucesoCluster(
-                    cluster_id=int(c_id),
-                    titulo_representativo=grupo.iloc[0]["titular"],
-                    num_noticias=len(grupo),
-                    medios_presentes=medios,
-                    entidades_nucleares=entidades_nucleares,
-                    noticias=grupo.to_dict(orient="records")
-                )
-                sucesos.append(suceso)
+            suceso = SucesoCluster(
+                cluster_id=int(c_id),
+                titulo_representativo=grupo.iloc[0]["titular"],
+                num_noticias=len(grupo),
+                medios_presentes=medios,
+                entidades_nucleares=entidades_nucleares,
+                noticias=grupo.to_dict(orient="records")
+            )
+
+            if len(medios) >= self.min_medios_distintos:
+                contrastados.append(suceso)
+            else:
+                puntos_ciegos.append(suceso)
 
         # Ordenar por relevancia (los temas con mas noticias primero)
-        sucesos.sort(key=lambda s: s.num_noticias, reverse=True)
-        return sucesos
+        contrastados.sort(key=lambda s: s.num_noticias, reverse=True)
+        puntos_ciegos.sort(key=lambda s: s.num_noticias, reverse=True)
 
-    def procesar(self, df_noticias: pd.DataFrame) -> List[SucesoCluster]:
-        """Pipeline completo: de DataFrame de noticias a lista de sucesos contrastados."""
+        return ResultadoAgrupamiento(
+            sucesos_contrastados=contrastados,
+            puntos_ciegos=puntos_ciegos
+        )
+
+    def procesar(self, df_noticias: pd.DataFrame) -> ResultadoAgrupamiento:
+        """Pipeline completo: de DataFrame de noticias a resultado con sucesos contrastados y puntos ciegos."""
         textos = df_noticias["texto_analisis"].tolist()
         titulares = df_noticias["titular"].tolist()
         embeddings = self.generar_embeddings(textos)
         matriz_dist = self.calcular_matriz_distancia_restringida(embeddings, titulares)
         etiquetas = self.ejecutar_clustering(matriz_dist)
-        return self.extraer_sucesos_validos(df_noticias, etiquetas)
+        return self.extraer_sucesos(df_noticias, etiquetas)
 
 
 if __name__ == "__main__":
@@ -173,14 +192,27 @@ if __name__ == "__main__":
         print(f"Cargadas {len(df_hoy)} noticias reales. Agrupando por sucesos...")
         
         agrupador = AgrupadorSucesos()
-        sucesos = agrupador.procesar(df_hoy)
+        resultado = agrupador.procesar(df_hoy)
 
-        print(f"\n[OK] Se han detectado {len(sucesos)} sucesos cubiertos por >= {agrupador.min_medios_distintos} medios distintos:\n")
-        for i, s in enumerate(sucesos, 1):
+        print(f"\n=======================================================")
+        print(f"1. SUCESOS CONTRASTADOS (>= {agrupador.min_medios_distintos} medios distintos): {len(resultado.sucesos_contrastados)}")
+        print(f"=======================================================\n")
+        for i, s in enumerate(resultado.sucesos_contrastados, 1):
             ents_txt = f" | Entidades: {', '.join(s.entidades_nucleares)}" if s.entidades_nucleares else ""
             print(f"=== SUCESO #{i} ({s.num_noticias} noticias | Medios: {', '.join(s.medios_presentes)}{ents_txt}) ===")
             for n in s.noticias:
                 print(f"  * [{n['medio']}] {n['titular']}")
             print()
+
+        print(f"\n=======================================================")
+        print(f"2. PUNTOS CIEGOS / EXCLUSIVAS (1 solo medio): {len(resultado.puntos_ciegos)}")
+        print(f"=======================================================\n")
+        resumen_ciegos = Counter([s.medios_presentes[0] for s in resultado.puntos_ciegos])
+        for medio, count in resumen_ciegos.most_common():
+            print(f"  * {medio:<12}: {count} temas unicos / no cubiertos por otros medios")
+            
+        print("\nEjemplos destacados de temas en exclusiva / puntos ciegos:")
+        for s in resultado.puntos_ciegos[:8]:
+            print(f"  - [{s.medios_presentes[0]}] {s.titulo_representativo}")
     else:
         print(f"No se encuentra el archivo {NOTICIAS_PARQUET}. Ejecuta primero rss_collector.py.")
