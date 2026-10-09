@@ -1,7 +1,6 @@
 """
 Pruebas de integracion para la API REST de FastAPI.
 """
-import pytest
 from fastapi.testclient import TestClient
 from src.api.main import app
 

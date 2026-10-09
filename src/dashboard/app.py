@@ -14,7 +14,6 @@ from collections import Counter
 from pathlib import Path
 import sys
 import pandas as pd
-import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
@@ -53,6 +52,8 @@ COLORES_MEDIOS = {
     "20 Minutos": "#F59E0B",       # Ámbar
     "InfoLibre": "#9333EA",        # Violeta / Púrpura
     "El Independiente": "#475569", # Pizarra / Gris Oscuro
+    "La Razón":         "#1E3A8A", # Azul Marino
+    "Público":          "#BE185D", # Magenta Oscuro
 }
 
 # Inyeccion de CSS para un look profesional moderno
@@ -96,6 +97,32 @@ st.markdown("""
         font-size: 0.85rem;
         color: #E2E8F0;
     }
+    .framing-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        background-color: #1E293B;
+        border: 1px solid #475569;
+        border-radius: 6px;
+        padding: 0.25rem 0.55rem;
+        margin: 0.25rem;
+        font-size: 0.85rem;
+        color: #F8FAFC;
+    }
+    .framing-tag-excl {
+        border-color: #A855F7;
+        background: linear-gradient(135deg, rgba(168, 85, 247, 0.15), rgba(30, 41, 59, 0.9));
+    }
+    .tag-badge {
+        font-size: 0.70rem;
+        padding: 0.1rem 0.3rem;
+        border-radius: 4px;
+        font-weight: 700;
+    }
+    .tag-izq { background-color: #065F46; color: #A7F3D0; }
+    .tag-der { background-color: #1E40AF; color: #BFDBFE; }
+    .tag-condena { background-color: #991B1B; color: #FECACA; }
+    .tag-apoyo { background-color: #166534; color: #BBF7D0; }
     .battle-card {
         background: linear-gradient(135deg, #1E293B, #0F172A);
         border: 1px solid #3B82F6;
@@ -304,10 +331,10 @@ with tab_radar:
 # --------------------------------------------------------------------------
 with tab_lexico:
     st.subheader("2. Batalla del Lenguaje: Elección de Términos (Word Choice)")
-    st.markdown("La forma en que un periódico nombra una realidad modela la percepción del lector. Compara los términos exclusivos que cada cabecera utiliza para el mismo suceso y explora dilemas léxicos en todo el corpus.")
+    st.markdown("Comparativa algorítmica de qué términos con **carga política y valor de encuadre** utiliza cada medio para relatar el mismo acontecimiento, descartando automáticamente palabras fácticas o de trámite (como *suceso*, *acontecimiento*, *declaraciones* o fechas).")
 
     # PARTE A: Análisis léxico del suceso actualmente seleccionado
-    st.markdown("### A. Vocabulario Distintivo en el Suceso Seleccionado")
+    st.markdown("### A. Comparativa de Términos de Encuadre por Periódico en este Suceso")
     
     # Encontrar el SucesoCluster correspondiente al suceso seleccionado
     suceso_cluster_sel = next(
@@ -318,9 +345,86 @@ with tab_lexico:
     if suceso_cluster_sel:
         analisis_lex = analizador_lexico.analizar_suceso(suceso_cluster_sel, analizador_framing=analizador, descubrir_automaticos=True)
 
-        # 1. Dilemas lexicos detectados en este suceso
+        # 1. Comparativa de terminos con carga politica por cada cabecera
+        st.markdown(f"**Acontecimiento:** *{suceso.titulo_representativo}*")
+        
+        cols_medios = st.columns(len(analisis_lex.medios_presentes))
+        for idx_m, medio_m in enumerate(analisis_lex.medios_presentes):
+            with cols_medios[idx_m]:
+                color_m = COLORES_MEDIOS.get(medio_m, "#64748B")
+                st.markdown(f'<div style="border-top: 3px solid {color_m}; padding-top: 0.5rem; margin-bottom: 0.5rem;">'
+                            f'<span class="outlet-badge" style="background-color: {color_m}; font-size: 0.95rem;">{medio_m}</span>'
+                            f'</div>', unsafe_allow_html=True)
+                
+                lista_tfs = analisis_lex.terminos_por_medio.get(medio_m, [])
+                if lista_tfs:
+                    st.caption("🔥 **Términos con carga política empleados:**")
+                    for tf in lista_tfs[:6]:
+                        clase_excl = "framing-tag-excl" if tf.es_exclusivo else "framing-tag"
+                        excl_label = '<span style="color:#C084FC; font-size: 0.75rem; font-weight:700;">★ Exclusivo</span>' if tf.es_exclusivo else ''
+                        
+                        badge_ideo = ""
+                        if tf.score_ideologico <= -0.10:
+                            badge_ideo = f'<span class="tag-badge tag-izq">Izq {tf.score_ideologico:+.2f}</span>'
+                        elif tf.score_ideologico >= 0.10:
+                            badge_ideo = f'<span class="tag-badge tag-der">Der {tf.score_ideologico:+.2f}</span>'
+                            
+                        badge_tono = ""
+                        if tf.score_postura <= -0.12:
+                            badge_tono = '<span class="tag-badge tag-condena">Alarma/Crítica</span>'
+                        elif tf.score_postura >= 0.12:
+                            badge_tono = '<span class="tag-badge tag-apoyo">Apoyo</span>'
+
+                        st.markdown(
+                            f'<div class="{clase_excl}">'
+                            f'<span><b>«{tf.termino}»</b></span> '
+                            f'{badge_ideo} {badge_tono} {excl_label}'
+                            f'</div>',
+                            unsafe_allow_html=True
+                        )
+                else:
+                    st.caption("*(Sin términos con sesgo político significativo en este suceso)*")
+
+        st.divider()
+
+        # 2. Choques de Encuadre Descubiertos Dinamicamente por la IA
+        choques_activos = getattr(analisis_lex, "choques_encuadre", []) or analisis_lex.pares_automaticos
+        if choques_activos:
+            st.markdown("#### ⚡ Choques de Encuadre Dialécticos Descubiertos por IA:")
+            st.caption("El modelo detecta términos de periódicos distintos que relatan el mismo hecho con afinidad temática pero con encuadres o ideologías antagónicas:")
+
+            for p_auto in choques_activos[:4]:
+                col_m_a = COLORES_MEDIOS.get(p_auto.medio_a, "#64748B")
+                col_m_b = COLORES_MEDIOS.get(p_auto.medio_b, "#64748B")
+
+                with st.container():
+                    st.markdown(f"""
+                    <div class="battle-card" style="border-left: 4px solid #A855F7;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.8rem;">
+                            <div style="flex: 1; min-width: 200px;">
+                                <span class="outlet-badge" style="background-color: {col_m_a};">{p_auto.medio_a}</span>
+                                <span style="font-size: 1.25rem; font-weight: 700; color: #F1F5F9; margin-left: 0.5rem;">« {p_auto.termino_a} »</span>
+                            </div>
+                            <div style="color: #A855F7; font-weight: 800; font-size: 1.3rem;">⚡ vs ⚡</div>
+                            <div style="flex: 1; min-width: 200px; text-align: right;">
+                                <span style="font-size: 1.25rem; font-weight: 700; color: #F1F5F9; margin-right: 0.5rem;">« {p_auto.termino_b} »</span>
+                                <span class="outlet-badge" style="background-color: {col_m_b};">{p_auto.medio_b}</span>
+                            </div>
+                        </div>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                    c_m1, c_m2, c_m3, c_m4 = st.columns(4)
+                    c_m1.metric("Afinidad Temática", f"{p_auto.afinidad_semantica*100:.1f}%")
+                    c_m2.metric("Tensión de Encuadre", f"{p_auto.divergencia_encuadre:.2f}")
+                    c_m3.metric("Divergencia Ideológica", f"{p_auto.divergencia_ideologica:.2f}")
+                    c_m4.metric("Divergencia Postura", f"{p_auto.divergencia_postura:.2f}")
+                    st.write("")
+            st.divider()
+
+        # 3. Dilemas preconfigurados tradicionales si coinciden
         if analisis_lex.pares_detectados:
-            st.markdown("#### ⚔️ Dilemas de Encuadre Detectados en este Suceso:")
+            st.markdown("#### ⚔️ Pares de Encuadre Tradicionales que Coinciden:")
             for par in analisis_lex.pares_detectados:
                 with st.container():
                     st.markdown(f"""
@@ -356,57 +460,7 @@ with tab_lexico:
                             st.caption("*(Ningún medio usó este término en este suceso)*")
                     st.divider()
 
-        # 2. Pares de Encuadre Descubiertos Automáticamente por IA (No supervisado)
-        if hasattr(analisis_lex, "pares_automaticos") and analisis_lex.pares_automaticos:
-            st.markdown("#### 🤖 Pares Contrapuestos Descubiertos por IA (No Supervisado):")
-            st.caption("El modelo analiza el vocabulario exclusivo de las cabeceras en este suceso y localiza términos con afinidad conceptual pero con posturas o sesgos ideológicos divergentes:")
-
-            for p_auto in analisis_lex.pares_automaticos:
-                col_m_a = COLORES_MEDIOS.get(p_auto.medio_a, "#64748B")
-                col_m_b = COLORES_MEDIOS.get(p_auto.medio_b, "#64748B")
-
-                with st.container():
-                    st.markdown(f"""
-                    <div class="battle-card" style="border-left: 4px solid #A855F7;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.8rem;">
-                            <div style="flex: 1; min-width: 200px;">
-                                <span class="outlet-badge" style="background-color: {col_m_a};">{p_auto.medio_a}</span>
-                                <span style="font-size: 1.25rem; font-weight: 700; color: #F1F5F9; margin-left: 0.5rem;">« {p_auto.termino_a} »</span>
-                            </div>
-                            <div style="color: #A855F7; font-weight: 800; font-size: 1.3rem;">⚡ vs ⚡</div>
-                            <div style="flex: 1; min-width: 200px; text-align: right;">
-                                <span style="font-size: 1.25rem; font-weight: 700; color: #F1F5F9; margin-right: 0.5rem;">« {p_auto.termino_b} »</span>
-                                <span class="outlet-badge" style="background-color: {col_m_b};">{p_auto.medio_b}</span>
-                            </div>
-                        </div>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                    c_m1, c_m2, c_m3, c_m4 = st.columns(4)
-                    c_m1.metric("Afinidad Temática", f"{p_auto.afinidad_semantica*100:.1f}%")
-                    c_m2.metric("Tensión de Encuadre", f"{p_auto.divergencia_encuadre:.2f}")
-                    c_m3.metric("Divergencia Ideológica", f"{p_auto.divergencia_ideologica:.2f}")
-                    c_m4.metric("Divergencia Postura", f"{p_auto.divergencia_postura:.2f}")
-                    st.write("")
-            st.divider()
-
-        # 3. Vocabulario exclusivo de cada medio en este suceso
-        st.markdown("#### 🏷️ Palabras Exclusivas por Cabecera (Términos que sólo usa ese medio en esta historia):")
-        cols_medios_lex = st.columns(len(analisis_lex.medios_presentes))
-
-        for idx_m, medio_m in enumerate(analisis_lex.medios_presentes):
-            with cols_medios_lex[idx_m]:
-                color_m = COLORES_MEDIOS.get(medio_m, "#64748B")
-                st.markdown(f'<span class="outlet-badge" style="background-color: {color_m}; font-size: 0.95rem;">{medio_m}</span>', unsafe_allow_html=True)
-                palabras_ex = analisis_lex.vocabulario_exclusivo.get(medio_m, [])
-                if palabras_ex:
-                    chips_html = "".join([f'<span class="lexical-chip">{p}</span>' for p in palabras_ex])
-                    st.markdown(f'<div style="margin-top: 0.5rem;">{chips_html}</div>', unsafe_allow_html=True)
-                else:
-                    st.caption("*(Sin términos exclusivos significativos)*")
-
     st.write("")
-    st.divider()
 
     # PARTE B: Explorador Universal de Pares Léxicos en todo el Corpus
     st.markdown("### B. Explorador Universal de Pares Contrapuestos en el Corpus")
@@ -558,7 +612,7 @@ with tab_ingesta:
     st.markdown("Descarga las últimas portadas en tiempo real y agrégalas incrementalmente al corpus con deduplicación criptográfica SHA-256.")
 
     if st.button("🚀 Lanzar Recolección RSS Ahora", type="primary"):
-        with st.spinner("Conectando con El País, El Mundo, ABC y elDiario.es..."):
+        with st.spinner("Conectando con las fuentes RSS de los medios monitorizados..."):
             colector = ColectorRSS()
             nuevas = colector.recolectar_todas()
             if nuevas:
@@ -578,7 +632,7 @@ with tab_metodologia:
     Esta plataforma aplica procesamiento de lenguaje natural y álgebra lineal transparente sin sesgos de modelo opaco:
 
     1. **Representación Densa (Sentence-BERT):**  
-       Cada noticia se codifica como un vector unitario $ec{v} \in \mathbb{R}^{384}$ mediante `paraphrase-multilingual-MiniLM-L12-v2`.
+       Cada noticia se codifica como un vector unitario $\vec{v} \in \mathbb{R}^{384}$ mediante `paraphrase-multilingual-MiniLM-L12-v2`.
     
     2. **Story Clustering con Veto de Entidades (Constrained Clustering):**  
        Agrupamiento jerárquico aglomerativo con enlace promedio y umbral de corte por distancia coseno ($D \le 0.30$).  
@@ -587,8 +641,7 @@ with tab_metodologia:
     3. **Proyección en Ejes Semánticos Universales:**  
        - **Eje X (Ideológico):** $-1.0$ (Izquierda / Progresismo / Derechos humanos) $\leftrightarrow$ $+1.0$ (Derecha / Conservadurismo / Seguridad y orden).  
        - **Eje Y (Postura):** $-1.0$ (Condena / Rechazo / Indignación) $\leftrightarrow$ $+1.0$ (Apoyo / Respaldo / Legitimación).  
-       La posición de cada noticia es el producto escalar: $	ext{score} = \langle ec{e}_{	ext{noticia}}, ec{v}_{	ext{eje}} 
-angle$.
+       La posición de cada noticia es el producto escalar: $\text{score} = \langle \vec{e}_{\text{noticia}}, \vec{v}_{\text{eje}} \rangle$.
 
     4. **Batalla del Lenguaje & Encuadre Léxico (Dueling Lexicons):**  
        - **Vocabulario Exclusivo:** Palabras significativas que una cabecera elige y que ningún otro medio utiliza al relatar el mismo acontecimiento.  

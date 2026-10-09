@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 import sys
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Set
 import unicodedata
 import numpy as np
 import pandas as pd

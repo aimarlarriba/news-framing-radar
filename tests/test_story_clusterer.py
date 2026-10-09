@@ -1,7 +1,6 @@
 """
 Pruebas unitarias para el Agrupador Jerarquico y Restriccion de Entidades.
 """
-import pytest
 import numpy as np
 import pandas as pd
 from src.features.story_clusterer import AgrupadorSucesos, SucesoCluster

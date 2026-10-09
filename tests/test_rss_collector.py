@@ -1,7 +1,6 @@
 """
 Pruebas unitarias para el Colector RSS y deduplicacion criptografica.
 """
-import pytest
 from src.data.rss_collector import ColectorRSS
 
 

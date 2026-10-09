@@ -2,13 +2,8 @@
 src/data/rss_collector.py
 Modulo de Ingestion de Datos: Colector RSS de Prensa Digital Espanola.
 
-Medios monitorizados:
-- El Pais (Nacional)
-- El Mundo (Espana)
-- ABC (Espana)
-- elDiario.es (Politica)
-
 Caracteristicas:
+- Cobertura integral de 13 cabeceras digitales lideres en Espana
 - Deteccion automatica de cables de agencias de noticias (EFE, Europa Press, etc.)
 - Deduplicacion incremental basada en hashes SHA-256 de URLs/titulares
 - Exportacion dual sincronizada (.parquet y .csv) sin duplicados
@@ -18,7 +13,6 @@ Caracteristicas:
 from dataclasses import asdict, dataclass
 from datetime import datetime
 import hashlib
-import os
 from pathlib import Path
 import re
 import sys
@@ -35,7 +29,6 @@ import pandas as pd
 import requests
 
 from src.config import (
-    DATA_PROCESSED_DIR,
     FEEDS_CONFIG,
     NOTICIAS_CSV,
     NOTICIAS_PARQUET,
@@ -115,7 +108,7 @@ class ColectorRSS:
         try:
             try:
                 respuesta = requests.get(url, headers=self.HEADERS, timeout=12)
-            except requests.exceptions.SSLError:
+            except (requests.exceptions.SSLError, requests.exceptions.ConnectionError, Exception):
                 respuesta = requests.get(url, headers=self.HEADERS, timeout=12, verify=False)
             if respuesta.status_code != 200:
                 print(f"[!] {medio:<12}: Error HTTP {respuesta.status_code}")
@@ -124,37 +117,74 @@ class ColectorRSS:
             feed = feedparser.parse(respuesta.content)
             ahora_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-            for entrada in feed.entries:
-                titular = self.limpiar_texto(getattr(entrada, "title", ""))
-                resumen_raw = getattr(entrada, "summary", "") or getattr(entrada, "description", "")
-                entradilla = self.limpiar_texto(resumen_raw)
-                enlace = getattr(entrada, "link", "")
-                fecha_pub = getattr(entrada, "published", "") or getattr(entrada, "updated", "")
+            if len(feed.entries) > 0:
+                for entrada in feed.entries:
+                    titular = self.limpiar_texto(getattr(entrada, "title", ""))
+                    resumen_raw = getattr(entrada, "summary", "") or getattr(entrada, "description", "")
+                    entradilla = self.limpiar_texto(resumen_raw)
+                    enlace = getattr(entrada, "link", "")
+                    fecha_pub = getattr(entrada, "published", "") or getattr(entrada, "updated", "")
 
-                if not titular:
-                    continue
+                    if not titular:
+                        continue
 
-                noticia_id = self.generar_id(enlace, titular)
-                es_agencia, agencia = self.detectar_agencia(titular, entradilla)
+                    noticia_id = self.generar_id(enlace, titular)
+                    es_agencia, agencia = self.detectar_agencia(titular, entradilla)
 
-                if entradilla:
-                    texto_analisis = f"{titular}. {entradilla}"
-                else:
-                    texto_analisis = titular
+                    if entradilla:
+                        texto_analisis = f"{titular}. {entradilla}"
+                    else:
+                        texto_analisis = titular
 
-                noticias_medio.append(Noticia(
-                    id=noticia_id,
-                    medio=medio,
-                    titular=titular,
-                    entradilla=entradilla,
-                    texto_analisis=texto_analisis,
-                    enlace=enlace,
-                    fecha_publicacion=fecha_pub,
-                    seccion=seccion,
-                    es_agencia=es_agencia,
-                    agencia_detectada=agencia,
-                    fecha_captura=ahora_iso
-                ))
+                    noticias_medio.append(Noticia(
+                        id=noticia_id,
+                        medio=medio,
+                        titular=titular,
+                        entradilla=entradilla,
+                        texto_analisis=texto_analisis,
+                        enlace=enlace,
+                        fecha_publicacion=fecha_pub,
+                        seccion=seccion,
+                        es_agencia=es_agencia,
+                        agencia_detectada=agencia,
+                        fecha_captura=ahora_iso
+                    ))
+            else:
+                # Extraccion de respaldo para portadas HTML sin RSS nativo (ej. Publico)
+                soup = BeautifulSoup(respuesta.content, "html.parser")
+                article_tags = soup.find_all("article")
+                for a in article_tags:
+                    h = a.find(["h2", "h3", "h1"])
+                    if not h:
+                        continue
+                    titular = self.limpiar_texto(h.get_text(separator=" ", strip=True))
+                    if not titular or len(titular) < 10:
+                        continue
+                    link = a.find("a", href=True)
+                    enlace = link["href"] if link else ""
+                    if enlace.startswith("/"):
+                        parsed_base = "/".join(url.split("/")[:3])
+                        enlace = parsed_base + enlace
+                    desc_tag = a.find("p")
+                    entradilla = self.limpiar_texto(desc_tag.get_text(strip=True)) if desc_tag else ""
+
+                    noticia_id = self.generar_id(enlace, titular)
+                    es_agencia, agencia = self.detectar_agencia(titular, entradilla)
+                    texto_analisis = f"{titular}. {entradilla}" if entradilla else titular
+
+                    noticias_medio.append(Noticia(
+                        id=noticia_id,
+                        medio=medio,
+                        titular=titular,
+                        entradilla=entradilla,
+                        texto_analisis=texto_analisis,
+                        enlace=enlace,
+                        fecha_publicacion=ahora_iso,
+                        seccion=seccion,
+                        es_agencia=es_agencia,
+                        agencia_detectada=agencia,
+                        fecha_captura=ahora_iso
+                    ))
 
             num_agencias = sum(1 for n in noticias_medio if n.es_agencia)
             print(f"[OK] {medio:<12}: {len(noticias_medio):>2} noticias capturadas ({num_agencias} de agencia).")

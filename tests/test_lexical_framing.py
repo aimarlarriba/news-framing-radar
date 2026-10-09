@@ -1,7 +1,6 @@
 """
 Pruebas unitarias para el modulo de Encuadre Lexico (Lexical Framing).
 """
-import pytest
 import numpy as np
 import pandas as pd
 from src.features.lexical_framing import AnalizadorLexico, normalizar_texto, son_misma_raiz
@@ -113,3 +112,51 @@ def test_buscar_par_en_corpus():
     assert res["conteo_a"]["El País"] == 1
     assert res["conteo_b"]["El Mundo"] == 1
     assert res["conteo_b"]["ABC"] == 1
+
+
+def test_filtro_antiruido_terminos_sin_carga_politica():
+    """Verifica que palabras facticas o de tramite como 'suceso' y 'acontecimiento' son filtradas y no aparecen en el encuadre."""
+    from src.models.framing_analyzer import AnalizadorEncuadre
+    analizador_framing = AnalizadorEncuadre()
+    analizador_lex = AnalizadorLexico()
+
+    suceso = SucesoCluster(
+        cluster_id=99,
+        titulo_representativo="El debate parlamentario sobre la amnistia y el nuevo suceso politico",
+        num_noticias=2,
+        medios_presentes=["El País", "El Mundo"],
+        entidades_nucleares=["Madrid"],
+        noticias=[
+            {
+                "id": "1",
+                "medio": "El País",
+                "titular": "El Gobierno defiende la amnistia como justicia social tras el suceso",
+                "entradilla": "Un acontecimiento tras horas de declaraciones"
+            },
+            {
+                "id": "2",
+                "medio": "El Mundo",
+                "titular": "Denuncian la impunidad y la corrupcion en el debate",
+                "entradilla": "El suceso marca el acontecimiento del martes tras horas de informe"
+            }
+        ]
+    )
+
+    res = analizador_lex.analizar_suceso(suceso, analizador_framing=analizador_framing)
+
+    # 1. Verificar que terminos por medio contiene terminos con carga
+    assert "El País" in res.terminos_por_medio
+    assert "El Mundo" in res.terminos_por_medio
+
+    terminos_pais = [t.termino for t in res.terminos_por_medio["El País"]]
+    terminos_mundo = [t.termino for t in res.terminos_por_medio["El Mundo"]]
+
+    # 2. Las palabras sin aporte politico ('suceso', 'acontecimiento', 'horas') NO deben estar
+    for t in terminos_pais + terminos_mundo:
+        assert t != "suceso", "La palabra 'suceso' no debe aparecer como termino de encuadre"
+        assert t != "acontecimiento", "La palabra 'acontecimiento' no debe aparecer como termino de encuadre"
+        assert t != "horas", "La palabra 'horas' no debe aparecer como termino de encuadre"
+
+    # 3. Terminos con carga politica ('amnistia', 'impunidad', 'corrupcion') si deben estar presentes
+    assert any("amnistia" in t for t in terminos_pais)
+    assert any("impunidad" in t or "corrupcion" in t for t in terminos_mundo)

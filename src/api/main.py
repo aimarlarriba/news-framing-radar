@@ -14,7 +14,7 @@ Endpoints:
 
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 import pandas as pd
@@ -51,6 +51,7 @@ app.add_middleware(
 _cache_agrupamiento: Optional[ResultadoAgrupamiento] = None
 _cache_analizados: Optional[List[SucesoAnalizado]] = None
 _cache_df: Optional[pd.DataFrame] = None
+_cache_analizador_modelo: Optional[AnalizadorEncuadre] = None
 
 
 def obtener_datos_procesados(forzar_recarga: bool = False):
@@ -159,6 +160,22 @@ def analizar_lexico_suceso(cluster_id: int):
         "titulo": analisis.titulo_representativo,
         "medios_presentes": analisis.medios_presentes,
         "vocabulario_exclusivo": analisis.vocabulario_exclusivo,
+        "comparativa_medios": {
+            medio: [
+                {
+                    "termino": t.termino,
+                    "score_ideologico": t.score_ideologico,
+                    "score_postura": t.score_postura,
+                    "score_politicidad": t.score_politicidad,
+                    "carga_total": t.carga_total,
+                    "es_exclusivo": t.es_exclusivo,
+                    "frecuencia": t.frecuencia,
+                    "titulares": t.titulares
+                }
+                for t in lista_t
+            ]
+            for medio, lista_t in analisis.terminos_por_medio.items()
+        },
         "pares_detectados": [
             {
                 "termino_a": p.termino_a,
@@ -182,6 +199,20 @@ def analizar_lexico_suceso(cluster_id: int):
                 "score": p.score
             }
             for p in analisis.pares_automaticos
+        ],
+        "choques_encuadre": [
+            {
+                "medio_a": p.medio_a,
+                "termino_a": p.termino_a,
+                "medio_b": p.medio_b,
+                "termino_b": p.termino_b,
+                "afinidad_semantica": p.afinidad_semantica,
+                "divergencia_encuadre": p.divergencia_encuadre,
+                "divergencia_ideologica": p.divergencia_ideologica,
+                "divergencia_postura": p.divergencia_postura,
+                "score": p.score
+            }
+            for p in analisis.choques_encuadre
         ]
     }
 

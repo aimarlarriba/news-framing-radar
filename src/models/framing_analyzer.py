@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 import sys
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
@@ -25,10 +25,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from src.config import (
-    POLO_IZQUIERDA,
-    POLO_DERECHA,
-    POLO_CONDENA,
-    POLO_APOYO,
+    POLO_CARGA_POLITICA,
+    POLO_FACTICO_NEUTRO,
+    DEFAULT_PESO_PRIOR,
     PRIORS_EDITORIALES,
     PARES_SEMAXIS_IDEOLOGIA,
     PARES_SEMAXIS_POSTURA,
@@ -71,7 +70,10 @@ class AnalizadorEncuadre:
         self.eje_postura = self.crear_vector_semaxis(PARES_SEMAXIS_POSTURA)
         self.eje_tono = self.eje_postura
 
-        # Priors editoriales para calibracion bayesiana
+        # Eje de Carga Politica / Salience (Encuadre ideologico y axiolgico vs lenguaje factico neutro)
+        self.eje_carga_politica = self.crear_vector_eje(POLO_CARGA_POLITICA, POLO_FACTICO_NEUTRO)
+
+        # Priors editoriales para calibracion bayesiana opcional
         self.priors_editoriales = PRIORS_EDITORIALES
 
     @staticmethod
@@ -118,15 +120,35 @@ class AnalizadorEncuadre:
         """
         return float(np.dot(embedding, vector_eje))
 
+    def calcular_carga_framing(self, embedding: np.ndarray) -> Dict[str, float]:
+        """
+        Calcula cuantitativamente la carga politica y valor de encuadre de un termino:
+        - score_ideologico: Proyeccion en el eje izquierda/derecha (-1.0 a +1.0)
+        - score_postura: Proyeccion en el eje condena/apoyo (-1.0 a +1.0)
+        - score_politicidad: Distincion entre debate politico/axiologico y lenguaje factico/tramites
+        - carga_total: Magnitud combinada de encuadre
+        """
+        score_x = self.proyectar_en_eje(embedding, self.eje_ideologico)
+        score_y = self.proyectar_en_eje(embedding, self.eje_postura)
+        score_p = self.proyectar_en_eje(embedding, self.eje_carga_politica)
+        carga = abs(score_x) * 1.5 + abs(score_y) * 1.2 + max(0.0, score_p) * 1.5
+        return {
+            "score_ideologico": round(float(score_x), 3),
+            "score_postura": round(float(score_y), 3),
+            "score_politicidad": round(float(score_p), 3),
+            "carga_total": round(float(carga), 3)
+        }
+
     def calcular_coordenadas_noticia(
         self,
         embedding: np.ndarray,
         medio: str,
-        peso_prior: float = 0.55
+        peso_prior: float = DEFAULT_PESO_PRIOR
     ) -> Tuple[float, float]:
         """
         Calcula las coordenadas 2D (X = Ideologia, Y = Postura) combinando
         la proyeccion SemAxis del texto con la calibracion editorial bayesiana.
+        Prioriza el contenido textual reduciendo al minimo valores prefijados.
         """
         # Eje X: Ideologia (-1 = Izq, +1 = Der)
         raw_x = self.proyectar_en_eje(embedding, self.eje_ideologico)

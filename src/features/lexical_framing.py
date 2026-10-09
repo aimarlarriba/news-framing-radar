@@ -34,16 +34,18 @@ from src.features.story_clusterer import SucesoCluster
 
 # Stopwords exhaustivas en espanol para aislar terminos semanticos de encuadre
 STOPWORDS_ES: Set[str] = {
-    "de", "la", "que", "el", "en", "y", "a", "los", "del", "se", "las", "por", "un", "para", "con", "no",
-    "una", "su", "al", "lo", "como", "mas", "pero", "sus", "le", "ya", "o", "fue", "este", "ha", "si",
-    "porque", "esta", "son", "entre", "esta", "cuando", "muy", "sin", "sobre", "ser", "tiene", "tambien",
-    "me", "hasta", "hay", "donde", "quien", "desde", "todo", "nos", "durante", "todos", "uno", "les", "ni",
-    "contra", "otros", "ese", "eso", "ante", "ellos", "e", "esto", "mi", "antes", "algunos", "que", "unos",
-    "yo", "otro", "otras", "otra", "el", "tanto", "esa", "estos", "mucho", "quienes", "nada", "muchos",
-    "cual", "poco", "ella", "estar", "estas", "algunas", "algo", "nosotros", "tras", "sera", "era",
-    "cada", "hace", "dos", "tres", "cuatro", "cinco", "anos", "dia", "dias", "hoy", "ayer", "manana",
-    "segun", "dice", "pide", "directo", "ultima", "hora", "video", "vea", "consulte", "texto", "integro",
-    "sido", "este", "estan", "puede", "pueden", "hacer", "habia", "primer", "primera", "tras", "luego"
+    "a", "al", "algo", "algunas", "algunos", "ante", "antes", "anos", "ayer", "cada",
+    "cinco", "como", "con", "consulte", "contra", "cual", "cuando", "cuatro", "de", "del",
+    "dia", "dias", "dice", "directo", "donde", "dos", "durante", "e", "el", "ella",
+    "ellos", "en", "entre", "era", "esa", "ese", "eso", "esta", "estan", "estar",
+    "estas", "este", "estos", "fue", "ha", "habia", "hace", "hacer", "hasta", "hay",
+    "hora", "hoy", "integro", "la", "las", "le", "les", "lo", "los", "luego",
+    "manana", "mas", "me", "mi", "mucho", "muchos", "muy", "nada", "ni", "no",
+    "nos", "nosotros", "o", "otra", "otras", "otro", "otros", "para", "pero", "pide",
+    "poco", "por", "porque", "puede", "pueden", "primer", "primera", "que", "quien", "quienes",
+    "se", "segun", "ser", "sera", "si", "sido", "sin", "sobre", "son", "su",
+    "sus", "tambien", "tanto", "texto", "tiene", "todo", "todos", "tras", "tres", "ultima",
+    "un", "una", "uno", "unos", "vea", "video", "ya", "yo"
 }
 
 
@@ -89,19 +91,35 @@ class ParAutomaticoDescubierto:
 
 
 @dataclass
+class TerminoFraming:
+    termino: str
+    medio: str
+    score_ideologico: float    # -1.0 (Izquierda / Progresismo) a +1.0 (Derecha / Conservadurismo)
+    score_postura: float       # -1.0 (Condena / Alarma) a +1.0 (Apoyo / Legitimacion)
+    score_politicidad: float   # Salience de debate politico/axiologico vs lenguaje factico
+    carga_total: float         # Magnitud del encuadre
+    es_exclusivo: bool         # True si solo este medio lo usa en este suceso
+    frecuencia: int = 1
+    titulares: List[str] = field(default_factory=list)
+
+
+@dataclass
 class AnalisisLexicoSuceso:
     cluster_id: int
     titulo_representativo: str
     medios_presentes: List[str]
-    vocabulario_exclusivo: Dict[str, List[str]]  # {medio: [terminos_que_solo_usa_este_medio]}
+    vocabulario_exclusivo: Dict[str, List[str]]  # {medio: [terminos_exclusivos_con_carga]}
     pares_detectados: List[ParLexicoDetectado]
     pares_automaticos: List[ParAutomaticoDescubierto] = field(default_factory=list)
+    terminos_por_medio: Dict[str, List[TerminoFraming]] = field(default_factory=dict)
+    terminos_exclusivos_por_medio: Dict[str, List[TerminoFraming]] = field(default_factory=dict)
+    choques_encuadre: List[ParAutomaticoDescubierto] = field(default_factory=list)
 
 
 class AnalizadorLexico:
     def __init__(self, pares_encuadre: Optional[List[Tuple[str, str]]] = None):
         """
-        Inicializa el analizador lexico con la lista de dilemas de encuadre.
+        Inicializa el analizador lexico con soporte dinamico de encuadre y dilemas de referencia.
         """
         self.pares_encuadre = pares_encuadre or PARES_LEXICOS_ENCUADRE
 
@@ -115,6 +133,18 @@ class AnalizadorLexico:
             p for p in palabras
             if normalizar_texto(p) not in STOPWORDS_ES
         ]
+
+    @staticmethod
+    def extraer_candidatos_framing(texto: str) -> List[str]:
+        """
+        Extrae unigramas y bigramas relevantes para analisis de encuadre politico y valorativo.
+        """
+        palabras = re.findall(r"\b[a-zA-Z\u00C0-\u017F]{4,}\b", texto)
+        tokens = [p.lower() for p in palabras if normalizar_texto(p) not in STOPWORDS_ES]
+        candidatos = list(tokens)
+        for i in range(len(tokens) - 1):
+            candidatos.append(f"{tokens[i]} {tokens[i+1]}")
+        return candidatos
 
     def descubrir_pares_automaticos(
         self,
@@ -237,35 +267,171 @@ class AnalizadorLexico:
         self,
         suceso: SucesoCluster,
         analizador_framing=None,
-        descubrir_automaticos: bool = False
+        descubrir_automaticos: bool = True
     ) -> AnalisisLexicoSuceso:
         """
         Analiza el encuadre lexico dentro de un acontecimiento informativo.
-        Identifica que palabras son exclusivas de cada cabecera, que pares contrapuestos se activan,
-        y opcionalmente descubre pares de forma automatica no supervisada.
+        Identifica que terminos con CARGA POLITICA Y FRAMING emplea cada cabecera,
+        filtrando estrictamente palabras neutras o facticas (como 'suceso', 'acontecimiento', 'martes', etc.).
+        Genera una comparativa de terminos por medio y detecta choques de encuadre en vivo.
         """
-        palabras_por_medio: Dict[str, Set[str]] = defaultdict(set)
+        if analizador_framing is None:
+            try:
+                from src.models.framing_analyzer import AnalizadorEncuadre
+                analizador_framing = AnalizadorEncuadre()
+            except Exception:
+                analizador_framing = None
+
+        candidatos_por_medio: Dict[str, List[str]] = defaultdict(list)
         frecuencias_por_medio: Dict[str, Counter] = defaultdict(Counter)
+        titulares_por_termino: Dict[str, Dict[str, List[str]]] = defaultdict(lambda: defaultdict(list))
 
         for n in suceso.noticias:
             medio = n["medio"]
             texto_completo = f"{n['titular']} {n.get('entradilla', '')}"
-            terminos = self.extraer_terminos_significativos(texto_completo)
-            for t in terminos:
-                t_norm = normalizar_texto(t)
-                palabras_por_medio[medio].add(t_norm)
-                frecuencias_por_medio[medio][t_norm] += 1
+            candidatos = self.extraer_candidatos_framing(texto_completo)
+            candidatos_por_medio[medio].extend(candidatos)
+            for c in set(candidatos):
+                frecuencias_por_medio[medio][c] += 1
+                titulares_por_termino[medio][c].append(n["titular"])
 
-        # 1. Extraer palabras exclusivas (usadas por 1 medio y por NINGUN otro en este suceso)
+        todos_candidatos = list({c for c_list in candidatos_por_medio.values() for c in c_list})
+        scores_terminos: Dict[str, Dict] = {}
+
+        if analizador_framing is not None and getattr(analizador_framing, "modelo", None) is not None and todos_candidatos:
+            try:
+                embs = analizador_framing.modelo.encode(todos_candidatos, normalize_embeddings=True)
+                for i, t in enumerate(todos_candidatos):
+                    emb = embs[i]
+                    if hasattr(analizador_framing, "calcular_carga_framing"):
+                        res_carga = analizador_framing.calcular_carga_framing(emb)
+                        sx = res_carga["score_ideologico"]
+                        sy = res_carga["score_postura"]
+                        sp = res_carga["score_politicidad"]
+                        carga = res_carga["carga_total"]
+                    else:
+                        sx = float(analizador_framing.proyectar_en_eje(emb, analizador_framing.eje_ideologico))
+                        sy = float(analizador_framing.proyectar_en_eje(emb, analizador_framing.eje_postura))
+                        sp = 0.0
+                        carga = abs(sx) * 1.5 + abs(sy) * 1.2
+
+                    # FILTRO ESTRICTO ANTI-RUIDO NO POLITICO:
+                    # Elimina palabras genericas de cronica como 'suceso', 'acontecimiento', 'declaraciones', 'horas'
+                    if sp < -0.06:
+                        continue
+                    if carga < 0.18 and sp < 0.05 and abs(sx) < 0.08 and abs(sy) < 0.08:
+                        continue
+
+                    scores_terminos[t] = {
+                        "emb": emb,
+                        "score_ideologico": sx,
+                        "score_postura": sy,
+                        "score_politicidad": sp,
+                        "carga_total": carga
+                    }
+            except Exception:
+                pass
+
+        # Si el filtro elimino todo o no hay modelo, respaldo basico
+        if not scores_terminos and todos_candidatos:
+            for t in todos_candidatos:
+                # Filtrar explicitamente terminos neutros de prensa
+                if normalizar_texto(t) in {"suceso", "acontecimiento", "horas", "declaraciones", "reunion", "informe", "martes", "miercoles"}:
+                    continue
+                scores_terminos[t] = {
+                    "score_ideologico": 0.0,
+                    "score_postura": 0.0,
+                    "score_politicidad": 0.0,
+                    "carga_total": 0.20
+                }
+
+        # 1. Construir comparativa de terminos por cabecera y vocabulario exclusivo
+        terminos_por_medio: Dict[str, List[TerminoFraming]] = {}
+        terminos_exclusivos_por_medio: Dict[str, List[TerminoFraming]] = {}
         vocabulario_exclusivo: Dict[str, List[str]] = {}
-        for medio, conjunto in palabras_por_medio.items():
-            otros_medios = [m for m in palabras_por_medio.keys() if m != medio]
-            palabras_otros = set().union(*[palabras_por_medio[m] for m in otros_medios]) if otros_medios else set()
-            exclusivas = [p for p in conjunto if p not in palabras_otros]
-            exclusivas.sort(key=lambda p: frecuencias_por_medio[medio][p], reverse=True)
-            vocabulario_exclusivo[medio] = exclusivas[:8]
 
-        # 2. Detectar pares de encuadre enfrentados en las noticias del suceso
+        for medio in suceso.medios_presentes:
+            otros_medios = [om for om in suceso.medios_presentes if om != medio]
+            cands_otros = set().union(*[candidatos_por_medio[om] for om in otros_medios]) if otros_medios else set()
+
+            cands_validos = [c for c in set(candidatos_por_medio[medio]) if c in scores_terminos]
+            cands_validos.sort(key=lambda c: (scores_terminos[c]["carga_total"], frecuencias_por_medio[medio][c]), reverse=True)
+
+            lista_tf: List[TerminoFraming] = []
+            lista_excl_tf: List[TerminoFraming] = []
+
+            for c in cands_validos:
+                es_excl = (c not in cands_otros)
+                sc = scores_terminos[c]
+                tf = TerminoFraming(
+                    termino=c,
+                    medio=medio,
+                    score_ideologico=sc["score_ideologico"],
+                    score_postura=sc["score_postura"],
+                    score_politicidad=sc["score_politicidad"],
+                    carga_total=sc["carga_total"],
+                    es_exclusivo=es_excl,
+                    frecuencia=frecuencias_por_medio[medio][c],
+                    titulares=titulares_por_termino[medio][c][:3]
+                )
+                lista_tf.append(tf)
+                if es_excl:
+                    lista_excl_tf.append(tf)
+
+            terminos_por_medio[medio] = lista_tf[:12]
+            terminos_exclusivos_por_medio[medio] = lista_excl_tf[:8]
+            vocabulario_exclusivo[medio] = [t.termino for t in lista_excl_tf[:8]]
+
+        # 2. Choques de encuadre dinamicos (Framing Clashes)
+        choques_encuadre: List[ParAutomaticoDescubierto] = []
+        if len(suceso.medios_presentes) >= 2 and scores_terminos:
+            candidatos_choque = []
+            for m1, m2 in combinations(suceso.medios_presentes, 2):
+                terms_1 = [t for t in terminos_por_medio.get(m1, []) if "emb" in scores_terminos.get(t.termino, {})]
+                terms_2 = [t for t in terminos_por_medio.get(m2, []) if "emb" in scores_terminos.get(t.termino, {})]
+
+                for t1 in terms_1[:8]:
+                    e1 = scores_terminos[t1.termino]["emb"]
+                    for t2 in terms_2[:8]:
+                        if son_misma_raiz(t1.termino, t2.termino):
+                            continue
+
+                        e2 = scores_terminos[t2.termino]["emb"]
+                        sim = float(np.dot(e1, e2))
+                        if 0.28 <= sim <= 0.88:
+                            div_x = abs(t1.score_ideologico - t2.score_ideologico)
+                            div_y = abs(t1.score_postura - t2.score_postura)
+                            div_total = div_x + div_y
+
+                            if div_total >= 0.18:
+                                score_clash = div_total * (1.0 + sim)
+                                candidatos_choque.append(ParAutomaticoDescubierto(
+                                    medio_a=m1,
+                                    termino_a=t1.termino,
+                                    medio_b=m2,
+                                    termino_b=t2.termino,
+                                    afinidad_semantica=round(sim, 3),
+                                    divergencia_encuadre=round(div_total, 3),
+                                    divergencia_ideologica=round(div_x, 3),
+                                    divergencia_postura=round(div_y, 3),
+                                    score=round(score_clash, 3)
+                                ))
+
+            candidatos_choque.sort(key=lambda x: x.score, reverse=True)
+            unicos_choques: List[ParAutomaticoDescubierto] = []
+            vistos_choques: Set[Tuple[str, str]] = set()
+            for c in candidatos_choque:
+                clave = tuple(sorted([c.termino_a, c.termino_b]))
+                if clave not in vistos_choques:
+                    vistos_choques.add(clave)
+                    unicos_choques.append(c)
+            choques_encuadre = unicos_choques[:6]
+
+        # Respaldo de pares automaticos si no se encontraron choques
+        if not choques_encuadre and (descubrir_automaticos or analizador_framing is not None):
+            choques_encuadre = self.descubrir_pares_automaticos(suceso, analizador_framing=analizador_framing)
+
+        # 3. Deteccion de pares preconfigurados de referencia (retrocompatibilidad)
         pares_detectados: List[ParLexicoDetectado] = []
         for term_a, term_b in self.pares_encuadre:
             pat_a = re.compile(rf"\b{re.escape(normalizar_texto(term_a))}", re.IGNORECASE)
@@ -295,18 +461,16 @@ class AnalizadorLexico:
                     es_conflicto_directo=es_conflicto
                 ))
 
-        # 3. Descubrimiento automatico de pares enfrentados si se solicita
-        pares_automaticos: List[ParAutomaticoDescubierto] = []
-        if descubrir_automaticos or analizador_framing is not None:
-            pares_automaticos = self.descubrir_pares_automaticos(suceso, analizador_framing=analizador_framing)
-
         return AnalisisLexicoSuceso(
             cluster_id=suceso.cluster_id,
             titulo_representativo=suceso.titulo_representativo,
             medios_presentes=suceso.medios_presentes,
             vocabulario_exclusivo=vocabulario_exclusivo,
             pares_detectados=pares_detectados,
-            pares_automaticos=pares_automaticos
+            pares_automaticos=choques_encuadre,
+            terminos_por_medio=terminos_por_medio,
+            terminos_exclusivos_por_medio=terminos_exclusivos_por_medio,
+            choques_encuadre=choques_encuadre
         )
 
     def buscar_par_en_corpus(

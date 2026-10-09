@@ -69,6 +69,14 @@ FEEDS_CONFIG: Dict[str, Dict[str, str]] = {
         "url": "https://www.elindependiente.com/feed/",
         "seccion": "Espana",
     },
+    "La Razón": {
+        "url": "https://www.larazon.es/espana/?outputType=xml",
+        "seccion": "Espana",
+    },
+    "Público": {
+        "url": "https://www.publico.es/politica/",
+        "seccion": "Politica",
+    },
 }
 
 USER_AGENT = (
@@ -129,16 +137,26 @@ POLO_APOYO = (
     "consenso, exito, acuerdo, legitimacion, reconocimiento, aval, colaboracion"
 )
 
-# Compatibilidad hacia atras
-POLO_GOBIERNISTA = POLO_IZQUIERDA
-POLO_OPOSICION = POLO_DERECHA
-POLO_ALARMA = POLO_CONDENA
-POLO_ESTABILIDAD = POLO_APOYO
+# EJE Z / SALIENCE: Carga Politica y Framing vs Lenguaje Factico / Administrativo Neutro
+POLO_CARGA_POLITICA = (
+    "ideologia politica, encuadre partidista, conflicto social, derechos ciudadanos, "
+    "poder, valores morales, soberania, justicia social, debate parlamentario, "
+    "leyes, medidas de gobierno, corrupcion, opresion, libertades, alarma social"
+)
+POLO_FACTICO_NEUTRO = (
+    "suceso, acontecimiento, fecha, calendario, hora, minuto, tramite ordinario, "
+    "documento oficial, declaracion formal, hecho rutinario, cronica neutra, reunion, rueda de prensa"
+)
+
+# Ponderacion de priors editoriales (0.0 = 100% analisis puramente textual de embeddings; 1.0 = prior absoluto)
+DEFAULT_PESO_PRIOR = 0.15
+
 # ==========================================
 # CALIBRACION EDITORIAL Y EJES DE ENCUADRE (SEMAXIS & BAYESIAN PRIORS)
 # ==========================================
 # Priors editoriales basados en estudios de comunicacion y consenso sociologico
 PRIORS_EDITORIALES: Dict[str, float] = {
+    "Público":          -0.70,  # Izquierda transformadora y social
     "InfoLibre":        -0.60,  # Izquierda progresista e investigacion
     "elDiario.es":      -0.55,  # Izquierda progresista independiente
     "El País":          -0.30,  # Centro-izquierda institucional
@@ -149,6 +167,7 @@ PRIORS_EDITORIALES: Dict[str, float] = {
     "El Confidencial":  +0.25,  # Centro-derecha liberal / economico
     "El Español":       +0.35,  # Centro-derecha liberal-constitucionalista
     "El Mundo":         +0.35,  # Centro-derecha conservador
+    "La Razón":         +0.55,  # Derecha conservadora nacional
     "ABC":              +0.60,  # Derecha conservadora tradicional
 }
 
