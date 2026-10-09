@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 import sys
-from typing import Dict, List, Set
+from typing import Dict, List, Optional, Set, Tuple
 import unicodedata
 import numpy as np
 import pandas as pd
@@ -50,6 +50,17 @@ def _sin_tildes(texto: str) -> str:
 
 # Conjunto normalizado de entidades ubicuas (minusculas y sin tildes)
 UBICUAS_NORMALIZADAS: Set[str] = {_sin_tildes(p).lower() for p in UBIQUITOUS_ENTITIES}
+
+
+# Verbos procedimentales y palabras de accion comunes al inicio de titulares
+VERBOS_INICIALES_DESCARTE: Set[str] = {
+    "muere", "detienen", "condenan", "rechazan", "exigen", "piden", "descubren",
+    "anuncian", "acuerdan", "advierten", "avisan", "aprueban", "confirman", "investigan",
+    "imputan", "proponen", "reclaman", "plantean", "critican", "defienden", "niegan",
+    "censuran", "respaldan", "frenan", "pactan", "llaman", "llega", "suben", "bajan",
+    "cae", "gana", "pierde", "rompe", "busca", "intenta", "vuelve", "sufre", "ordena",
+    "avanza", "falla", "destapan", "alerta", "alertan", "suspende", "paraliza", "publica"
+}
 
 
 @dataclass
@@ -87,14 +98,21 @@ class AgrupadorSucesos:
     @staticmethod
     def extraer_entidades_clave(titular: str) -> Set[str]:
         """
-        Extrae nombres propios y acronimos del titular excluyendo instituciones
-        y entidades genericas/ubicuas (inmune a tildes y mayusculas).
+        Extrae nombres propios y acronimos del titular excluyendo instituciones,
+        entidades genericas/ubicuas y verbos de accion procedimentales al inicio del titular.
         """
         palabras = re.findall(r"\b[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\b|\b[A-ZÁÉÍÓÚÑ]{2,}\b", titular)
-        return {
-            p for p in palabras
-            if _sin_tildes(p).lower() not in UBICUAS_NORMALIZADAS and len(p) > 2
-        }
+        entidades_candidatas: Set[str] = set()
+        for idx, p in enumerate(palabras):
+            p_norm = _sin_tildes(p).lower()
+            if p_norm in UBICUAS_NORMALIZADAS:
+                continue
+            # Descartar verbos procedimentales comunes si estan en posicion inicial
+            if idx == 0 and p_norm in VERBOS_INICIALES_DESCARTE:
+                continue
+            if len(p) > 2:
+                entidades_candidatas.add(p)
+        return entidades_candidatas
 
     def generar_embeddings(self, textos: List[str]) -> np.ndarray:
         """
@@ -152,15 +170,18 @@ class AgrupadorSucesos:
     def estructurar_resultados(
         self,
         df_noticias: pd.DataFrame,
-        etiquetas_clusters: np.ndarray
+        etiquetas_clusters: np.ndarray,
+        embeddings: Optional[np.ndarray] = None
     ) -> ResultadoAgrupamiento:
         """
         Paso 3: Estructura los clusters y los divide en:
         - sucesos_contrastados: cubiertos por >= min_medios_distintos (debate cruzado para analisis de sesgo).
         - puntos_ciegos: cubiertos por 1 unico medio (agenda unilateral / exclusivas / temas silenciados).
+        Selecciona el MEDOIDE SEMANTICO como titular representativo para maxima neutralidad y representatividad.
         """
         df = df_noticias.copy()
         df["cluster_id"] = etiquetas_clusters
+        df["_original_idx"] = np.arange(len(df))
 
         contrastados: List[SucesoCluster] = []
         puntos_ciegos: List[SucesoCluster] = []
@@ -171,13 +192,28 @@ class AgrupadorSucesos:
             conteo = Counter([e for s in ents_grupo for e in s])
             entidades_nucleares = [e for e, c in conteo.most_common(5) if c >= max(1, len(grupo) // 2)]
 
+            # Seleccion del medoide semantico (titular mas central y representativo del cluster)
+            idx_relativo_medoide = 0
+            if embeddings is not None and len(grupo) > 1:
+                indices_embs = grupo["_original_idx"].to_numpy()
+                sub_embs = embeddings[indices_embs]
+                centroid = np.mean(sub_embs, axis=0, keepdims=True)
+                norm_c = np.linalg.norm(centroid)
+                if norm_c > 0:
+                    centroid = centroid / norm_c
+                    sims_al_centro = np.dot(sub_embs, centroid.T).flatten()
+                    idx_relativo_medoide = int(np.argmax(sims_al_centro))
+
+            titular_rep = grupo.iloc[idx_relativo_medoide]["titular"]
+            noticias_clean = grupo.drop(columns=["_original_idx"]).to_dict(orient="records")
+
             suceso = SucesoCluster(
                 cluster_id=int(c_id),
-                titulo_representativo=grupo.iloc[0]["titular"],
+                titulo_representativo=titular_rep,
                 num_noticias=len(grupo),
                 medios_presentes=medios,
                 entidades_nucleares=entidades_nucleares,
-                noticias=grupo.to_dict(orient="records")
+                noticias=noticias_clean
             )
 
             if len(medios) >= self.min_medios_distintos:
@@ -204,7 +240,7 @@ class AgrupadorSucesos:
         embeddings = self.generar_embeddings(textos)
         matriz_dist = self.calcular_matriz_distancia_restringida(embeddings, titulares)
         etiquetas = self.ejecutar_clustering(matriz_dist)
-        return self.estructurar_resultados(df_limpio, etiquetas)
+        return self.estructurar_resultados(df_limpio, etiquetas, embeddings=embeddings)
 
 
 if __name__ == "__main__":

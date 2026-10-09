@@ -30,3 +30,12 @@ def test_comparar_lexico_endpoint():
     assert data["termino_a"] == "Huelga"
     assert data["termino_b"] == "Disturbios"
     assert "tabla_comparativa" in data
+
+
+def test_filtrar_sucesos_endpoint():
+    response = client.get("/api/sucesos/filtrar?min_polarizacion=0.0")
+    assert response.status_code == 200
+    data = response.json()
+    assert "total_coincidencias" in data
+    assert "sucesos" in data
+

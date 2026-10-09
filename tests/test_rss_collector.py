@@ -37,3 +37,20 @@ def test_detectar_agencia():
     es_agencia3, agencia3 = colector.detectar_agencia("Cronica de investigacion propia.", "Texto de redaccion.")
     assert es_agencia3 is False
     assert agencia3 is None
+
+
+def test_limpiar_url_tracking_y_normalizar_fecha():
+    colector = ColectorRSS()
+    url_con_tracking = "https://www.elmundo.es/espana/noticia.html?utm_source=rss&utm_medium=feed&ref=portada#comentarios"
+    url_limpia = colector.limpiar_url(url_con_tracking)
+    assert "utm_source" not in url_limpia
+    assert "utm_medium" not in url_limpia
+    assert "ref" not in url_limpia
+    assert "#comentarios" not in url_limpia
+    assert url_limpia == "https://www.elmundo.es/espana/noticia.html"
+
+    # Fecha RFC 822 o ISO normalizada a 'YYYY-MM-DD HH:MM:SS'
+    fecha_rfc = "Fri, 09 Oct 2026 10:15:30 +0200"
+    fecha_norm = colector.normalizar_fecha(fecha_rfc)
+    assert fecha_norm == "2026-10-09 10:15:30"
+

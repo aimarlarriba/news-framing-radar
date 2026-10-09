@@ -3,7 +3,13 @@ Pruebas unitarias para el modulo de Encuadre Lexico (Lexical Framing).
 """
 import numpy as np
 import pandas as pd
-from src.features.lexical_framing import AnalizadorLexico, normalizar_texto, son_misma_raiz
+from collections import Counter
+from src.features.lexical_framing import (
+    AnalizadorLexico,
+    normalizar_texto,
+    son_misma_raiz,
+    calcular_log_odds_dirichlet,
+)
 from src.features.story_clusterer import SucesoCluster
 
 
@@ -160,3 +166,35 @@ def test_filtro_antiruido_terminos_sin_carga_politica():
     # 3. Terminos con carga politica ('amnistia', 'impunidad', 'corrupcion') si deben estar presentes
     assert any("amnistia" in t for t in terminos_pais)
     assert any("impunidad" in t or "corrupcion" in t for t in terminos_mundo)
+
+
+def test_calcular_log_odds_dirichlet():
+    """Verifica que el estimador Dirichlet Log-Odds detecta terminos significativos y atenua ruido."""
+    grupo_a = Counter({"amnistia": 10, "gobierno": 12, "acuerdo": 8})
+    grupo_b = Counter({"impunidad": 11, "gobierno": 13, "cesion": 7})
+
+    z_scores_a = calcular_log_odds_dirichlet(grupo_a, grupo_b, alpha=0.5)
+
+    # 'amnistia' esta altamente sobrerrepresentada en A frente a B -> z > 0
+    assert z_scores_a["amnistia"] > 1.5
+    # 'impunidad' esta en B y no en A -> z < 0
+    assert z_scores_a["impunidad"] < -1.5
+    # 'gobierno' aparece en proporciones similares en ambos -> z cercano a 0
+    assert abs(z_scores_a["gobierno"]) < 0.8
+
+
+def test_clasificar_dimensiones_framing_academicas():
+    """Verifica que AnalizadorEncuadre clasifica correctamente terminos en las dimensiones MFD y MFC."""
+    from src.models.framing_analyzer import AnalizadorEncuadre
+    analizador = AnalizadorEncuadre()
+
+    emb_justicia = analizador.modelo.encode("igualdad de derechos laborales y justicia social", normalize_embeddings=True)
+    dim_j, icono_j, _ = analizador.clasificar_dimension_framing(emb_justicia)
+    assert dim_j == "Justicia y Derechos"
+    assert icono_j == "⚖️"
+
+    emb_seguridad = analizador.modelo.encode("seguridad ciudadana y firmeza policial ante disturbios", normalize_embeddings=True)
+    dim_s, icono_s, _ = analizador.clasificar_dimension_framing(emb_seguridad)
+    assert dim_s == "Seguridad y Orden"
+    assert icono_s == "🛡️"
+

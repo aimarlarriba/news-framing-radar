@@ -51,3 +51,29 @@ def test_estructurar_resultados():
     assert len(res.puntos_ciegos) == 1
     assert res.sucesos_contrastados[0].num_noticias == 2
     assert set(res.sucesos_contrastados[0].medios_presentes) == {"El País", "El Mundo"}
+
+
+def test_descarte_verbo_inicial_y_seleccion_medoide():
+    # 1. Verificar descarte de verbos iniciales en mayuscula
+    titular_verbo = "Detienen al cabecilla de la red corrupta en Sevilla"
+    entidades = AgrupadorSucesos.extraer_entidades_clave(titular_verbo)
+    assert "Detienen" not in entidades, "El verbo inicial no debe extraerse como entidad"
+    assert "Sevilla" in entidades
+
+    # 2. Verificar seleccion de medoide representativo cuando hay embeddings
+    agrupador = AgrupadorSucesos(min_medios_distintos=2)
+    df_grupo = pd.DataFrame([
+        {"id": "1", "medio": "El País", "titular": "Extremo A muy sesgado", "texto_analisis": "A"},
+        {"id": "2", "medio": "El Mundo", "titular": "Titular Central Neutro", "texto_analisis": "B"},
+        {"id": "3", "medio": "ABC", "titular": "Extremo B muy sesgado", "texto_analisis": "C"}
+    ])
+    etiquetas = np.array([0, 0, 0])
+    # Simular que el segundo titular esta justo en el centroide
+    embs = np.array([
+        [-1.0, 0.0],
+        [0.0, 0.01],
+        [1.0, 0.0]
+    ])
+    res = agrupador.estructurar_resultados(df_grupo, etiquetas, embeddings=embs)
+    assert res.sucesos_contrastados[0].titulo_representativo == "Titular Central Neutro"
+

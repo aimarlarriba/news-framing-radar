@@ -14,10 +14,11 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from itertools import combinations
+import math
 from pathlib import Path
 import re
 import sys
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 import unicodedata
 import numpy as np
 import pandas as pd
@@ -28,7 +29,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.config import PARES_LEXICOS_ENCUADRE
+from src.config import (
+    PARES_LEXICOS_ENCUADRE,
+    clasificar_bloque_editorial,
+    obtener_prior_editorial,
+    PRIORS_EDITORIALES,
+    DIRICHLET_PRIOR_ALPHA,
+    UMBRAL_Z_SCORE_CONTRASTE,
+    DIMENSIONES_FRAMING_ACADEMICAS,
+)
 from src.features.story_clusterer import SucesoCluster
 
 
@@ -48,6 +57,47 @@ STOPWORDS_ES: Set[str] = {
     "un", "una", "uno", "unos", "vea", "video", "ya", "yo"
 }
 
+# Nombres de figuras politicas, partidos, cargos y nombres propios que NO constituyen encuadre valorativo
+ENTIDADES_POLITICAS_NO_FRAMING: Set[str] = {
+    "sanchez", "pedro", "feijoo", "alberto", "nunez", "diaz", "yolanda",
+    "abascal", "santiago", "montero", "maria", "jesus", "puigdemont", "carles",
+    "marlaska", "grande", "ayuso", "isabel", "biden", "trump", "netanyahu", "david",
+    "pp", "psoe", "vox", "sumar", "podemos", "junts", "erc", "pnv", "bildu",
+    "espana", "espanoles", "madrid", "barcelona", "gobierno", "partido", "partidos", "ministro",
+    "presidente", "diputados", "congreso", "senado", "tribunal", "supremo"
+}
+
+# Verbos procedimentales declarativos y ruido periodistico que no aportan valor de encuadre
+VERBOS_Y_RUIDO_PRENSA: Set[str] = {
+    "exigen", "exige", "piden", "pide", "reclaman", "reclama", "solicitan", "solicita",
+    "acusan", "acusa", "afirman", "afirma", "senalan", "senala", "aseguran", "asegura",
+    "advierten", "advierte", "anuncian", "anuncia", "llega", "llegan", "sigue", "siguen",
+    "vuelve", "vuelven", "pasa", "pasan", "deja", "dejan", "cree", "creen", "mantiene",
+    "mantienen", "busca", "buscan", "quiere", "quieren", "tienen", "tiene", "hace", "hacen",
+    "dice", "dicen", "primer", "primera", "segundo", "segunda", "tercero", "ultimo", "ultima",
+    "nuevo", "nueva", "nuevos", "nuevas", "acceso", "horas", "martes", "miercoles",
+    "jueves", "viernes", "sabado", "domingo", "lunes", "semana", "mes", "ano", "anos",
+    "total", "tras", "forma", "caso", "momento", "parte", "partes", "punto", "puntos",
+    "suceso", "acontecimiento", "declaraciones", "reunion", "informe"
+}
+
+# Expresiones compuestas de encuadre contrastadas (colocaciones idiomaticas del debate publico)
+EXPRESIONES_COMPUESTAS_FRAMING: List[str] = [
+    "derechos humanos", "derechos fundamentales", "tribunal constitucional",
+    "estado de derecho", "separacion de poderes", "presuncion de inocencia",
+    "libertad de expresion", "seguridad juridica", "orden constitucional",
+    "cambio climatico", "crisis climatica", "emergencia climatica",
+    "transicion ecologica", "violencia machista", "violencia de genero",
+    "justicia social", "escudo social", "gasto publico", "presion fiscal",
+    "asfixia fiscal", "justicia fiscal", "reforma laboral", "flexibilizacion laboral",
+    "crisis migratoria", "control de fronteras", "danos colaterales",
+    "victimas civiles", "vivienda digna", "ocupacion ilegal", "ley de amnistia",
+    "conflicto politico", "delito de malversacion", "delito de odio",
+    "orden publico", "golpe de estado", "gasto militar", "sanidad publica",
+    "educacion publica", "bienestar social", "poder judicial"
+]
+
+
 
 def normalizar_texto(texto: str) -> str:
     """Elimina tildes y diacriticos y convierte a minusculas."""
@@ -58,10 +108,25 @@ def normalizar_texto(texto: str) -> str:
     )
 
 
+try:
+    from nltk.stem.snowball import SnowballStemmer
+    _STEMMER_ES = SnowballStemmer("spanish")
+except Exception:
+    _STEMMER_ES = None
+
+
 def son_misma_raiz(w1: str, w2: str) -> bool:
-    """Detecta si dos palabras comparten raiz morfologica o son variantes gramaticales."""
+    """Detecta si dos palabras comparten raiz morfologica espanola (stemming) o variantes."""
     if w1 == w2:
         return True
+    if _STEMMER_ES is not None:
+        try:
+            s1 = _STEMMER_ES.stem(w1.lower())
+            s2 = _STEMMER_ES.stem(w2.lower())
+            if s1 == s2 and len(s1) >= 3:
+                return True
+        except Exception:
+            pass
     if len(w1) >= 4 and len(w2) >= 4:
         if w1[:4] == w2[:4] and (len(w1) <= 6 or len(w2) <= 6):
             return True
@@ -88,6 +153,10 @@ class ParAutomaticoDescubierto:
     divergencia_ideologica: float
     divergencia_postura: float
     score: float
+    dimension_a: str = ""
+    dimension_b: str = ""
+    icono_a: str = ""
+    icono_b: str = ""
 
 
 @dataclass
@@ -101,6 +170,63 @@ class TerminoFraming:
     es_exclusivo: bool         # True si solo este medio lo usa en este suceso
     frecuencia: int = 1
     titulares: List[str] = field(default_factory=list)
+    dimension_framing: str = ""
+    icono_dimension: str = ""
+    z_score_contraste: float = 0.0
+
+
+def calcular_log_odds_dirichlet(
+    conteo_grupo: Counter,
+    conteo_referencia: Counter,
+    alpha: float = DIRICHLET_PRIOR_ALPHA
+) -> Dict[str, float]:
+    """
+    Calcula el Log-Odds Ratio estandarizado con Dirichlet Prior (Monroe, Colaresi & Quinn, 2008).
+    
+    Aisla que terminos estan sobrerrepresentados en el grupo de estudio frente al grupo
+    de contraste de forma estadisticamente significativa, atenuando ruidos y frecuencias comunes:
+    - z_score > 0: palabra distintivamente empleada por el grupo de estudio.
+    - z_score < 0: palabra mas caracteristica del grupo de referencia.
+    - z_score cercano a 0: palabra comun o sin divergencia periodistica.
+    """
+    vocabulario = set(conteo_grupo.keys()).union(set(conteo_referencia.keys()))
+    if not vocabulario:
+        return {}
+
+    n_g = sum(conteo_grupo.values())
+    n_r = sum(conteo_referencia.values())
+    alpha_0 = len(vocabulario) * alpha
+
+    z_scores: Dict[str, float] = {}
+    for w in vocabulario:
+        y_g = conteo_grupo.get(w, 0)
+        y_r = conteo_referencia.get(w, 0)
+
+        # Log-odds Dirichlet regularizadas
+        omega_g = (y_g + alpha) / max(1e-9, (n_g + alpha_0 - (y_g + alpha)))
+        omega_r = (y_r + alpha) / max(1e-9, (n_r + alpha_0 - (y_r + alpha)))
+
+        delta = math.log(max(1e-9, omega_g)) - math.log(max(1e-9, omega_r))
+        varianza = (1.0 / (y_g + alpha)) + (1.0 / (y_r + alpha))
+        sigma = math.sqrt(varianza)
+
+        z = delta / max(1e-9, sigma)
+        z_scores[w] = round(float(z), 3)
+
+    return z_scores
+
+
+@dataclass
+class EnfoqueEspectro:
+    bloque: str                      # "Izquierda", "Centro", "Derecha"
+    medios: List[str]                # Medios presentes de ese bloque
+    num_noticias: int
+    dimension_dominante: str         # "Justicia y Derechos", etc.
+    icono_dimension: str             # "⚖️", etc.
+    terminos_clave: List[str]        # Palabras de encuadre destacadas sin ruido
+    titular_destacado: str           # Titular representativo del bloque
+    score_ideologico_medio: float
+    score_postura_medio: float
 
 
 @dataclass
@@ -114,6 +240,7 @@ class AnalisisLexicoSuceso:
     terminos_por_medio: Dict[str, List[TerminoFraming]] = field(default_factory=dict)
     terminos_exclusivos_por_medio: Dict[str, List[TerminoFraming]] = field(default_factory=dict)
     choques_encuadre: List[ParAutomaticoDescubierto] = field(default_factory=list)
+    enfoques_por_bloque: Dict[str, EnfoqueEspectro] = field(default_factory=dict)
 
 
 class AnalizadorLexico:
@@ -137,13 +264,30 @@ class AnalizadorLexico:
     @staticmethod
     def extraer_candidatos_framing(texto: str) -> List[str]:
         """
-        Extrae unigramas y bigramas relevantes para analisis de encuadre politico y valorativo.
+        Extrae unigramas y colocaciones significativas de encuadre autenticas,
+        filtrando entidades politicas (Feijoo, Sanchez...), verbos declarativos y ruido periodistico.
+        No concatena palabras arbitrarias ni genera bigramas artificiales.
         """
+        texto_norm = normalizar_texto(texto)
+        candidatos: List[str] = []
+
+        # 1. Detectar expresiones compuestas reconocidas de encuadre en el texto original
+        for exp in EXPRESIONES_COMPUESTAS_FRAMING:
+            if exp in texto_norm:
+                candidatos.append(exp)
+
+        # 2. Extraer unigramas limpios de carga de encuadre (>= 4 letras)
         palabras = re.findall(r"\b[a-zA-Z\u00C0-\u017F]{4,}\b", texto)
-        tokens = [p.lower() for p in palabras if normalizar_texto(p) not in STOPWORDS_ES]
-        candidatos = list(tokens)
-        for i in range(len(tokens) - 1):
-            candidatos.append(f"{tokens[i]} {tokens[i+1]}")
+        for p in palabras:
+            norm = normalizar_texto(p)
+            if (
+                norm not in STOPWORDS_ES
+                and norm not in ENTIDADES_POLITICAS_NO_FRAMING
+                and norm not in VERBOS_Y_RUIDO_PRENSA
+                and len(norm) >= 4
+            ):
+                candidatos.append(norm)
+
         return candidatos
 
     def descubrir_pares_automaticos(
@@ -309,11 +453,15 @@ class AnalizadorLexico:
                         sy = res_carga["score_postura"]
                         sp = res_carga["score_politicidad"]
                         carga = res_carga["carga_total"]
+                        dim_framing = res_carga.get("dimension_framing", "Conflicto y Poder Político")
+                        icono_dim = res_carga.get("icono_dimension", "🏛️")
                     else:
                         sx = float(analizador_framing.proyectar_en_eje(emb, analizador_framing.eje_ideologico))
                         sy = float(analizador_framing.proyectar_en_eje(emb, analizador_framing.eje_postura))
                         sp = 0.0
                         carga = abs(sx) * 1.5 + abs(sy) * 1.2
+                        dim_framing = "Conflicto y Poder Político"
+                        icono_dim = "🏛️"
 
                     # FILTRO ESTRICTO ANTI-RUIDO NO POLITICO:
                     # Elimina palabras genericas de cronica como 'suceso', 'acontecimiento', 'declaraciones', 'horas'
@@ -327,7 +475,9 @@ class AnalizadorLexico:
                         "score_ideologico": sx,
                         "score_postura": sy,
                         "score_politicidad": sp,
-                        "carga_total": carga
+                        "carga_total": carga,
+                        "dimension_framing": dim_framing,
+                        "icono_dimension": icono_dim
                     }
             except Exception:
                 pass
@@ -342,7 +492,9 @@ class AnalizadorLexico:
                     "score_ideologico": 0.0,
                     "score_postura": 0.0,
                     "score_politicidad": 0.0,
-                    "carga_total": 0.20
+                    "carga_total": 0.20,
+                    "dimension_framing": "Conflicto y Poder Político",
+                    "icono_dimension": "🏛️"
                 }
 
         # 1. Construir comparativa de terminos por cabecera y vocabulario exclusivo
@@ -354,8 +506,20 @@ class AnalizadorLexico:
             otros_medios = [om for om in suceso.medios_presentes if om != medio]
             cands_otros = set().union(*[candidatos_por_medio[om] for om in otros_medios]) if otros_medios else set()
 
+            # Extraccion contrastiva bayesiana no supervisada (Monroe, Colaresi & Quinn, 2008)
+            conteo_medio = Counter(candidatos_por_medio[medio])
+            conteo_otros = Counter([c for om in otros_medios for c in candidatos_por_medio[om]])
+            z_scores_medio = calcular_log_odds_dirichlet(conteo_medio, conteo_otros)
+
             cands_validos = [c for c in set(candidatos_por_medio[medio]) if c in scores_terminos]
-            cands_validos.sort(key=lambda c: (scores_terminos[c]["carga_total"], frecuencias_por_medio[medio][c]), reverse=True)
+            # Priorizar terminos con alta carga de encuadre y alto contraste relativo (z-score positivo)
+            cands_validos.sort(
+                key=lambda c: (
+                    scores_terminos[c]["carga_total"] * (1.0 + max(0.0, z_scores_medio.get(c, 0.0) * 0.4)),
+                    frecuencias_por_medio[medio][c]
+                ),
+                reverse=True
+            )
 
             lista_tf: List[TerminoFraming] = []
             lista_excl_tf: List[TerminoFraming] = []
@@ -363,6 +527,7 @@ class AnalizadorLexico:
             for c in cands_validos:
                 es_excl = (c not in cands_otros)
                 sc = scores_terminos[c]
+                z_val = z_scores_medio.get(c, 0.0)
                 tf = TerminoFraming(
                     termino=c,
                     medio=medio,
@@ -372,7 +537,10 @@ class AnalizadorLexico:
                     carga_total=sc["carga_total"],
                     es_exclusivo=es_excl,
                     frecuencia=frecuencias_por_medio[medio][c],
-                    titulares=titulares_por_termino[medio][c][:3]
+                    titulares=titulares_por_termino[medio][c][:3],
+                    dimension_framing=sc.get("dimension_framing", "Conflicto y Poder Político"),
+                    icono_dimension=sc.get("icono_dimension", "🏛️"),
+                    z_score_contraste=z_val
                 )
                 lista_tf.append(tf)
                 if es_excl:
@@ -382,29 +550,55 @@ class AnalizadorLexico:
             terminos_exclusivos_por_medio[medio] = lista_excl_tf[:8]
             vocabulario_exclusivo[medio] = [t.termino for t in lista_excl_tf[:8]]
 
-        # 2. Choques de encuadre dinamicos (Framing Clashes)
+        # 2. Choques de encuadre dinamicos con deteccion de polarizacion semantica
         choques_encuadre: List[ParAutomaticoDescubierto] = []
         if len(suceso.medios_presentes) >= 2 and scores_terminos:
             candidatos_choque = []
             for m1, m2 in combinations(suceso.medios_presentes, 2):
-                terms_1 = [t for t in terminos_por_medio.get(m1, []) if "emb" in scores_terminos.get(t.termino, {})]
-                terms_2 = [t for t in terminos_por_medio.get(m2, []) if "emb" in scores_terminos.get(t.termino, {})]
+                bloque_1 = clasificar_bloque_editorial(m1)
+                bloque_2 = clasificar_bloque_editorial(m2)
 
-                for t1 in terms_1[:8]:
+                # Priorizar contraste editorial genuino (distintos bloques o priors divergentes)
+                prior_1 = obtener_prior_editorial(m1)
+                prior_2 = obtener_prior_editorial(m2)
+                delta_prior = abs(prior_1 - prior_2)
+
+                if bloque_1 == bloque_2 and delta_prior < 0.25:
+                    continue
+
+                terms_1 = [
+                    t for t in terminos_por_medio.get(m1, [])
+                    if "emb" in scores_terminos.get(t.termino, {}) and t.carga_total >= 0.18
+                    and t.termino not in ENTIDADES_POLITICAS_NO_FRAMING and len(t.termino) >= 4
+                ]
+                terms_2 = [
+                    t for t in terminos_por_medio.get(m2, [])
+                    if "emb" in scores_terminos.get(t.termino, {}) and t.carga_total >= 0.18
+                    and t.termino not in ENTIDADES_POLITICAS_NO_FRAMING and len(t.termino) >= 4
+                ]
+
+                for t1 in terms_1[:6]:
                     e1 = scores_terminos[t1.termino]["emb"]
-                    for t2 in terms_2[:8]:
+                    for t2 in terms_2[:6]:
                         if son_misma_raiz(t1.termino, t2.termino):
                             continue
 
                         e2 = scores_terminos[t2.termino]["emb"]
                         sim = float(np.dot(e1, e2))
+                        # Rango semantico ajustado para captar pares reales (amparo vs condena = 0.375, amnistia vs impunidad = 0.433)
                         if 0.28 <= sim <= 0.88:
                             div_x = abs(t1.score_ideologico - t2.score_ideologico)
                             div_y = abs(t1.score_postura - t2.score_postura)
                             div_total = div_x + div_y
+                            es_dim_distinta = (t1.dimension_framing != t2.dimension_framing)
 
-                            if div_total >= 0.18:
-                                score_clash = div_total * (1.0 + sim)
+                            if div_total >= 0.18 or (es_dim_distinta and div_total >= 0.14):
+                                bonus_opuestos = 1.3 if (
+                                    (bloque_1 == "Izquierda" and bloque_2 == "Derecha") or
+                                    (bloque_1 == "Derecha" and bloque_2 == "Izquierda")
+                                ) else 1.0
+                                bonus_dim = 0.25 if es_dim_distinta else 0.0
+                                score_clash = (div_total + bonus_dim) * (1.0 + sim) * bonus_opuestos
                                 candidatos_choque.append(ParAutomaticoDescubierto(
                                     medio_a=m1,
                                     termino_a=t1.termino,
@@ -414,7 +608,11 @@ class AnalizadorLexico:
                                     divergencia_encuadre=round(div_total, 3),
                                     divergencia_ideologica=round(div_x, 3),
                                     divergencia_postura=round(div_y, 3),
-                                    score=round(score_clash, 3)
+                                    score=round(score_clash, 3),
+                                    dimension_a=t1.dimension_framing,
+                                    dimension_b=t2.dimension_framing,
+                                    icono_a=t1.icono_dimension,
+                                    icono_b=t2.icono_dimension
                                 ))
 
             candidatos_choque.sort(key=lambda x: x.score, reverse=True)
@@ -425,13 +623,65 @@ class AnalizadorLexico:
                 if clave not in vistos_choques:
                     vistos_choques.add(clave)
                     unicos_choques.append(c)
-            choques_encuadre = unicos_choques[:6]
+            # Conservar hasta 2 dilemas mas contrastados
+            choques_encuadre = unicos_choques[:2]
 
-        # Respaldo de pares automaticos si no se encontraron choques
-        if not choques_encuadre and (descubrir_automaticos or analizador_framing is not None):
-            choques_encuadre = self.descubrir_pares_automaticos(suceso, analizador_framing=analizador_framing)
+        # 3. Enfoque editorial y foco tematico por espectro politico (Ground News Style)
+        enfoques_por_bloque: Dict[str, EnfoqueEspectro] = {}
+        for bloque_nom in ["Izquierda", "Centro", "Derecha"]:
+            noticias_b = [n for n in suceso.noticias if clasificar_bloque_editorial(n["medio"]) == bloque_nom]
+            if not noticias_b:
+                continue
 
-        # 3. Deteccion de pares preconfigurados de referencia (retrocompatibilidad)
+            medios_b = sorted(list({n["medio"] for n in noticias_b}))
+
+            # Recopilar todos los terminos de encuadre extraidos para los medios de este bloque
+            terminos_bloque_raw: List[TerminoFraming] = []
+            for m in medios_b:
+                terminos_bloque_raw.extend(terminos_por_medio.get(m, []))
+
+            # Filtrar entidades y ordenar por carga e importancia
+            terminos_bloque_validos = [
+                t for t in terminos_bloque_raw
+                if t.termino not in ENTIDADES_POLITICAS_NO_FRAMING and len(t.termino) >= 4
+            ]
+            terminos_bloque_validos.sort(key=lambda t: (t.carga_total * (1.0 + max(0.0, t.z_score_contraste * 0.4)), t.frecuencia), reverse=True)
+
+            # Deduplicar preservando orden
+            terminos_unicos: List[str] = []
+            terminos_top_obj: List[TerminoFraming] = []
+            vistos_term: Set[str] = set()
+            for t in terminos_bloque_validos:
+                if t.termino not in vistos_term and not any(son_misma_raiz(t.termino, vt) for vt in vistos_term):
+                    vistos_term.add(t.termino)
+                    terminos_unicos.append(t.termino)
+                    terminos_top_obj.append(t)
+
+            # El enfoque dominante se calcula a partir de los terminos de encuadre mas distintivos del bloque
+            dims_bloque: Counter = Counter()
+            for t in terminos_top_obj[:6]:
+                if t.dimension_framing:
+                    peso = max(0.1, t.carga_total) * (1.0 + max(0.0, t.z_score_contraste * 0.5))
+                    dims_bloque[t.dimension_framing] += peso
+
+            dim_dom = dims_bloque.most_common(1)[0][0] if dims_bloque else "Conflicto y Poder Político"
+            icono_dom = DIMENSIONES_FRAMING_ACADEMICAS.get(dim_dom, {}).get("icono", "📌")
+
+            titular_top = noticias_b[0]["titular"]
+
+            enfoques_por_bloque[bloque_nom] = EnfoqueEspectro(
+                bloque=bloque_nom,
+                medios=medios_b,
+                num_noticias=len(noticias_b),
+                dimension_dominante=dim_dom,
+                icono_dimension=icono_dom,
+                terminos_clave=terminos_unicos[:4],
+                titular_destacado=titular_top,
+                score_ideologico_medio=0.0,
+                score_postura_medio=0.0
+            )
+
+        # 4. Deteccion de pares preconfigurados de referencia (retrocompatibilidad)
         pares_detectados: List[ParLexicoDetectado] = []
         for term_a, term_b in self.pares_encuadre:
             pat_a = re.compile(rf"\b{re.escape(normalizar_texto(term_a))}", re.IGNORECASE)
@@ -470,7 +720,8 @@ class AnalizadorLexico:
             pares_automaticos=choques_encuadre,
             terminos_por_medio=terminos_por_medio,
             terminos_exclusivos_por_medio=terminos_exclusivos_por_medio,
-            choques_encuadre=choques_encuadre
+            choques_encuadre=choques_encuadre,
+            enfoques_por_bloque=enfoques_por_bloque
         )
 
     def buscar_par_en_corpus(

@@ -7,8 +7,15 @@ canales RSS de medios espanoles, entidades ubicuas para desambiguacion
 y anclas semanticas para los ejes de encuadre.
 """
 
+import os
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
+
+# ==========================================
+# CONFIGURACION LLM (GOOGLE GEMINI - OPCIONAL)
+# ==========================================
+GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+GEMINI_MODEL_NAME: str = os.getenv("GEMINI_MODEL_NAME", "gemini-2.5-flash")
 
 # ==========================================
 # RUTAS DEL PROYECTO (Agnosticas al SO)
@@ -20,6 +27,7 @@ DATA_PROCESSED_DIR = DATA_DIR / "processed"
 
 NOTICIAS_PARQUET = DATA_PROCESSED_DIR / "noticias.parquet"
 NOTICIAS_CSV = DATA_PROCESSED_DIR / "noticias.csv"
+NOTICIAS_DUCKDB = DATA_PROCESSED_DIR / "noticias.duckdb"
 
 # ==========================================
 # FUENTES RSS Y CONFIGURACION DE INGESTA
@@ -171,6 +179,225 @@ PRIORS_EDITORIALES: Dict[str, float] = {
     "ABC":              +0.60,  # Derecha conservadora tradicional
 }
 
+# Bloques del espectro politico (Clasificacion Ground News)
+BLOQUE_IZQUIERDA: Set[str] = {"Público", "InfoLibre", "elDiario.es", "El País", "El Salto Diario", "La Marea"}
+BLOQUE_CENTRO: Set[str] = {"La Vanguardia", "20 Minutos", "El Correo", "El Periódico"}
+BLOQUE_DERECHA: Set[str] = {"El Independiente", "El Confidencial", "El Español", "El Mundo", "La Razón", "ABC", "The Objective", "Vozpópuli"}
+
+
+def _normalizar_nombre_medio(medio: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", medio.lower()) if unicodedata.category(c) != "Mn")
+
+
+_BLOQUE_IZQUIERDA_NORM: Set[str] = {_normalizar_nombre_medio(m) for m in BLOQUE_IZQUIERDA}
+_BLOQUE_CENTRO_NORM: Set[str] = {_normalizar_nombre_medio(m) for m in BLOQUE_CENTRO}
+_BLOQUE_DERECHA_NORM: Set[str] = {_normalizar_nombre_medio(m) for m in BLOQUE_DERECHA}
+
+
+def clasificar_bloque_editorial(medio: str) -> str:
+    """Clasifica un medio de comunicacion en: 'Izquierda', 'Centro' o 'Derecha' de forma robusta a tildes/encoding."""
+    if medio in BLOQUE_IZQUIERDA:
+        return "Izquierda"
+    if medio in BLOQUE_DERECHA:
+        return "Derecha"
+    if medio in BLOQUE_CENTRO:
+        return "Centro"
+    
+    m_norm = _normalizar_nombre_medio(medio)
+    if m_norm in _BLOQUE_IZQUIERDA_NORM:
+        return "Izquierda"
+    if m_norm in _BLOQUE_DERECHA_NORM:
+        return "Derecha"
+    if m_norm in _BLOQUE_CENTRO_NORM:
+        return "Centro"
+    return "Centro"
+
+
+def obtener_prior_editorial(medio: str) -> float:
+    """Obtiene el sesgo previo de un medio de comunicacion de forma resiliente."""
+    if medio in PRIORS_EDITORIALES:
+        return PRIORS_EDITORIALES[medio]
+    m_norm = _normalizar_nombre_medio(medio)
+    for k, v in PRIORS_EDITORIALES.items():
+        if _normalizar_nombre_medio(k) == m_norm:
+            return v
+    return 0.0
+
+
+# ==========================================
+# CLASIFICACION DE PUNTOS CIEGOS (GROUND NEWS BLINDSPOT LOGIC)
+# ==========================================
+def clasificar_punto_ciego(medios: List[str]) -> Dict[str, Any]:
+    """
+    Analiza la cobertura de una lista de medios y clasifica el sesgo o punto ciego ideológico:
+    - Punto Ciego de la Izquierda (Left Blindspot): Cobertura conservadora con ausencia de medios progresistas.
+    - Punto Ciego de la Derecha (Right Blindspot): Cobertura progresista con ausencia de medios conservadores.
+    - Cobertura Bipartidista / Plural: Presencia simultánea de ambos bloques ideológicos.
+    - Cobertura Moderada / Regional: Solo medios de centro o regionales.
+    """
+    conteo = {"Izquierda": 0, "Centro": 0, "Derecha": 0}
+    medios_por_bloque = {"Izquierda": [], "Centro": [], "Derecha": []}
+    for m in medios:
+        b = clasificar_bloque_editorial(m)
+        conteo[b] += 1
+        medios_por_bloque[b].append(m)
+
+    total = len(medios)
+    pct_izq = int(round((conteo["Izquierda"] / total) * 100)) if total else 0
+    pct_cen = int(round((conteo["Centro"] / total) * 100)) if total else 0
+    pct_der = max(0, 100 - pct_izq - pct_cen) if total else 0
+
+    if conteo["Derecha"] > 0 and conteo["Izquierda"] == 0:
+        tipo = "Punto Ciego de la Izquierda"
+        icono = "🔴"
+        color = "#EF4444"
+        descripcion = "La prensa conservadora cubre este hecho, pero los medios progresistas lo ignoran."
+    elif conteo["Izquierda"] > 0 and conteo["Derecha"] == 0:
+        tipo = "Punto Ciego de la Derecha"
+        icono = "🔵"
+        color = "#3B82F6"
+        descripcion = "La prensa progresista cubre este hecho, pero los medios conservadores lo ignoran."
+    elif conteo["Izquierda"] > 0 and conteo["Derecha"] > 0:
+        tipo = "Cobertura Bipartidista"
+        icono = "⚖️"
+        color = "#10B981"
+        descripcion = "Ambos sectores ideológicos reportan sobre este acontecimiento."
+    else:
+        tipo = "Cobertura Moderada / Regional"
+        icono = "⚪"
+        color = "#94A3B8"
+        descripcion = "Cubierto únicamente por medios de centro o regionales."
+
+    return {
+        "tipo": tipo,
+        "icono": icono,
+        "color": color,
+        "descripcion": descripcion,
+        "conteo": conteo,
+        "medios_por_bloque": medios_por_bloque,
+        "pct_izq": pct_izq,
+        "pct_cen": pct_cen,
+        "pct_der": pct_der,
+        "es_ciego": bool(conteo["Derecha"] == 0 or conteo["Izquierda"] == 0)
+    }
+
+
+# ==========================================
+# TRANSPARENCIA Y GRUPOS EDITORIALES (MEDIA OWNERSHIP TRANSPARENCY)
+# ==========================================
+TRANSPARENCIA_MEDIOS: Dict[str, Dict[str, str]] = {
+    "El País": {
+        "grupo": "Grupo PRISA",
+        "tipo": "Corporación cotizada",
+        "propiedad": "Amber Capital, Vivendi, Banco Santander",
+        "sede": "Madrid",
+        "perfil": "Centro-izquierda institucional / Decano prensa generalista"
+    },
+    "El Mundo": {
+        "grupo": "Unidad Editorial",
+        "tipo": "Filial multinacional (RCS MediaGroup)",
+        "propiedad": "Urbano Cairo (Italia)",
+        "sede": "Madrid",
+        "perfil": "Centro-derecha liberal-conservador / Prensa de investigación"
+    },
+    "ABC": {
+        "grupo": "Grupo Vocento",
+        "tipo": "Corporación cotizada familiar",
+        "propiedad": "Familias Luca de Tena, Ybarra, Bergareche",
+        "sede": "Madrid",
+        "perfil": "Derecha conservadora y monárquica tradicional"
+    },
+    "elDiario.es": {
+        "grupo": "Diario de Prensa Digital S.L.",
+        "tipo": "Independiente / Comunidad de socios",
+        "propiedad": "Periodistas fundadores (Ignacio Escolar) y socios",
+        "sede": "Madrid",
+        "perfil": "Izquierda progresista independiente y fiscalizadora"
+    },
+    "El Correo": {
+        "grupo": "Grupo Vocento",
+        "tipo": "Corporación regional Vocento",
+        "propiedad": "Grupo Vocento",
+        "sede": "Bilbao",
+        "perfil": "Centro-constitucionalista / Líder histórico en País Vasco"
+    },
+    "La Vanguardia": {
+        "grupo": "Grupo Godó",
+        "tipo": "Grupo familiar catalán",
+        "propiedad": "Familia Godó (Conde de Godó)",
+        "sede": "Barcelona",
+        "perfil": "Centro catalanista moderado e institucional"
+    },
+    "El Confidencial": {
+        "grupo": "Titania Compañía Editorial",
+        "tipo": "Sociedad mercantil independiente",
+        "propiedad": "José Antonio Sánchez y equipo directivo",
+        "sede": "Pozuelo de Alarcón (Madrid)",
+        "perfil": "Centro-derecha liberal e influyente en el IBEX 35"
+    },
+    "El Español": {
+        "grupo": "El León de El Español Publicaciones",
+        "tipo": "Sociedad accionarial independiente",
+        "propiedad": "Pedro J. Ramírez y accionistas privados",
+        "sede": "Madrid",
+        "perfil": "Centro-derecha liberal y constitucionalista"
+    },
+    "20 Minutos": {
+        "grupo": "Grupo Henneo",
+        "tipo": "Conglomerado editorial de origen aragonés",
+        "propiedad": "Familia de Yarza",
+        "sede": "Zaragoza / Madrid",
+        "perfil": "Prensa generalista neutra y de alta difusión"
+    },
+    "InfoLibre": {
+        "grupo": "Ediciones Prensa Libre",
+        "tipo": "Independiente / Socios y periodistas",
+        "propiedad": "Periodistas y alianza con Mediapart (Francia)",
+        "sede": "Madrid",
+        "perfil": "Izquierda progresista de investigación social"
+    },
+    "El Independiente": {
+        "grupo": "Park Row Digital",
+        "tipo": "Independiente",
+        "propiedad": "Casimiro García-Abadillo y periodistas",
+        "sede": "Madrid",
+        "perfil": "Centro-derecha liberal especializado en política y economía"
+    },
+    "La Razón": {
+        "grupo": "Grupo Planeta / Atresmedia",
+        "tipo": "Gran conglomerado audiovisual y editorial",
+        "propiedad": "Familia Lara (Grupo Planeta)",
+        "sede": "Madrid",
+        "perfil": "Derecha conservadora nacional"
+    },
+    "Público": {
+        "grupo": "Display Connectors",
+        "tipo": "Grupo de comunicación independiente",
+        "propiedad": "Jaume Roures / Toni Vallés",
+        "sede": "Madrid",
+        "perfil": "Izquierda transformadora y republicana"
+    }
+}
+
+
+def obtener_transparencia_medio(medio: str) -> Dict[str, str]:
+    """Devuelve los datos de propiedad y grupo editorial de una cabecera."""
+    if medio in TRANSPARENCIA_MEDIOS:
+        return TRANSPARENCIA_MEDIOS[medio]
+    m_norm = _normalizar_nombre_medio(medio)
+    for k, v in TRANSPARENCIA_MEDIOS.items():
+        if _normalizar_nombre_medio(k) == m_norm:
+            return v
+    return {
+        "grupo": "Independiente / Regional",
+        "tipo": "Medio de comunicación",
+        "propiedad": "No registrada",
+        "sede": "España",
+        "perfil": "Generalista"
+    }
+
+
 # Pares de contraste SemAxis para proyeccion de encuadre ideologico
 PARES_SEMAXIS_IDEOLOGIA: List[Tuple[str, str]] = [
     ("conservadurismo, derechas y tradicion", "progresismo, izquierdas e igualdad"),
@@ -210,3 +437,41 @@ PARES_LEXICOS_ENCUADRE = [
     ("Batalla", "Acuerdo"),
     ("Genocidio", "Defensa militar"),
 ]
+
+# ==========================================
+# TAXONOMIA DE ENCUADRE ACADEMICA (MORAL FOUNDATIONS & MEDIA FRAMES CORPUS)
+# ==========================================
+# Anclas semanticas multidimensionales para clasificar el tipo de encuadre
+# combinando Moral Foundations Theory (Haidt & Graham) y Media Frames Corpus (Card et al.)
+DIMENSIONES_FRAMING_ACADEMICAS: Dict[str, Dict[str, Any]] = {
+    "Justicia y Derechos": {
+        "descripcion": "Encuadre de equidad, derechos laborales, igualdad y justicia social (Fairness/Cheating - MFC Fairness & Equality)",
+        "ancla": "justicia social, igualdad de derechos, no discriminacion, escudo social, equidad laboral, defensa de los vulnerables, derechos humanos",
+        "icono": "⚖️"
+    },
+    "Seguridad y Orden": {
+        "descripcion": "Encuadre de ley, orden publico, control policial y represion del delito (Authority/Subversion - MFC Crime & Security)",
+        "ancla": "seguridad ciudadana, orden publico, legalidad constitucional, firmeza policial, castigo penal, fronteras y control, desordenes y disturbios",
+        "icono": "🛡️"
+    },
+    "Economía y Recursos": {
+        "descripcion": "Encuadre de coste economico, fiscalidad y gasto publico (MFC Economic Frame)",
+        "ancla": "gasto publico, inversion productiva, impuestos, presion fiscal, deuda, sostenibilidad economica, empleo, alivio tributario, asfixia financiera",
+        "icono": "💶"
+    },
+    "Conflicto y Poder Político": {
+        "descripcion": "Encuadre partidista, juegos de poder y estrategia parlamentaria (MFC Political Frame)",
+        "ancla": "estrategia partidista, pacto de gobierno, choque parlamentario, batalla politica, corrupcion, censura, elecciones, maniobra de poder",
+        "icono": "🏛️"
+    },
+    "Cuidado y Humanidad": {
+        "descripcion": "Encuadre de empatia, proteccion ante el sufrimiento y ayuda mutua (Care/Harm - MFC Quality of Life)",
+        "ancla": "proteccion a las familias, dolor de las victimas, solidaridad ciudadana, apoyo humanitario, bienestar social, compasion, cuidados",
+        "icono": "🤝"
+    }
+}
+
+# Parametros para extraccion contrastiva bayesiana no supervisada (Monroe, Colaresi & Quinn, 2008)
+DIRICHLET_PRIOR_ALPHA: float = 0.5  # Regularizador bayesiano para atenuar frecuencias espurias
+UMBRAL_Z_SCORE_CONTRASTE: float = 0.8  # Desviaciones estandar minimas para considerar un termino distintivo
+

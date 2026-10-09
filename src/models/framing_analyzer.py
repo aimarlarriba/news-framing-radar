@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 import sys
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
@@ -32,6 +32,7 @@ from src.config import (
     PARES_SEMAXIS_IDEOLOGIA,
     PARES_SEMAXIS_POSTURA,
     SBERT_MODEL_NAME,
+    DIMENSIONES_FRAMING_ACADEMICAS,
 )
 from src.features.story_clusterer import SucesoCluster
 
@@ -43,6 +44,8 @@ class NoticiaEncuadre:
     titular: str
     score_ideologico: float  # Coordenada X (-1.0 = Izquierda / Progresismo, +1.0 = Derecha / Conservadurismo)
     score_tono: float        # Coordenada Y (-1.0 = Condena / Rechazo, +1.0 = Apoyo / Respaldo)
+    es_agencia: bool = False # Si proviene de teletipo EFE, Europa Press, etc.
+    enlace: str = ""         # URL original de la noticia
 
 
 @dataclass
@@ -72,6 +75,12 @@ class AnalizadorEncuadre:
 
         # Eje de Carga Politica / Salience (Encuadre ideologico y axiolgico vs lenguaje factico neutro)
         self.eje_carga_politica = self.crear_vector_eje(POLO_CARGA_POLITICA, POLO_FACTICO_NEUTRO)
+
+        # Taxonomia multidimensional de encuadre (Moral Foundations & Media Frames Corpus)
+        self.vectores_dimensiones_framing: Dict[str, np.ndarray] = {}
+        for dim_nombre, dim_info in DIMENSIONES_FRAMING_ACADEMICAS.items():
+            emb_ancla = self.modelo.encode(dim_info["ancla"], normalize_embeddings=True)
+            self.vectores_dimensiones_framing[dim_nombre] = emb_ancla
 
         # Priors editoriales para calibracion bayesiana opcional
         self.priors_editoriales = PRIORS_EDITORIALES
@@ -120,22 +129,46 @@ class AnalizadorEncuadre:
         """
         return float(np.dot(embedding, vector_eje))
 
-    def calcular_carga_framing(self, embedding: np.ndarray) -> Dict[str, float]:
+    def clasificar_dimension_framing(self, embedding: np.ndarray) -> Tuple[str, str, float]:
+        """
+        Identifica la dimension de encuadre academica (MFC / Moral Foundations) dominante
+        mediante proyeccion de similitud coseno en el espacio vectorial multilingue.
+        Devuelve (nombre_dimension, icono, score_afinidad).
+        """
+        mejor_dim = "Conflicto y Poder Político"
+        max_sim = -1.0
+        for dim_nombre, vec in self.vectores_dimensiones_framing.items():
+            sim = float(np.dot(embedding, vec))
+            if sim > max_sim:
+                max_sim = sim
+                mejor_dim = dim_nombre
+
+        icono = DIMENSIONES_FRAMING_ACADEMICAS.get(mejor_dim, {}).get("icono", "📌")
+        return mejor_dim, icono, round(max_sim, 3)
+
+    def calcular_carga_framing(self, embedding: np.ndarray) -> Dict[str, Any]:
         """
         Calcula cuantitativamente la carga politica y valor de encuadre de un termino:
         - score_ideologico: Proyeccion en el eje izquierda/derecha (-1.0 a +1.0)
         - score_postura: Proyeccion en el eje condena/apoyo (-1.0 a +1.0)
         - score_politicidad: Distincion entre debate politico/axiologico y lenguaje factico/tramites
+        - dimension_framing: Dimension academica dominante (MFC / Moral Foundations)
+        - icono_dimension: Icono representativo de la dimension
+        - afinidad_dimension: Similitud coseno con el ancla de la dimension
         - carga_total: Magnitud combinada de encuadre
         """
         score_x = self.proyectar_en_eje(embedding, self.eje_ideologico)
         score_y = self.proyectar_en_eje(embedding, self.eje_postura)
         score_p = self.proyectar_en_eje(embedding, self.eje_carga_politica)
+        dim_nombre, icono, afinidad = self.clasificar_dimension_framing(embedding)
         carga = abs(score_x) * 1.5 + abs(score_y) * 1.2 + max(0.0, score_p) * 1.5
         return {
             "score_ideologico": round(float(score_x), 3),
             "score_postura": round(float(score_y), 3),
             "score_politicidad": round(float(score_p), 3),
+            "dimension_framing": dim_nombre,
+            "icono_dimension": icono,
+            "afinidad_dimension": afinidad,
             "carga_total": round(float(carga), 3)
         }
 
@@ -148,18 +181,30 @@ class AnalizadorEncuadre:
         """
         Calcula las coordenadas 2D (X = Ideologia, Y = Postura) combinando
         la proyeccion SemAxis del texto con la calibracion editorial bayesiana.
-        Prioriza el contenido textual reduciendo al minimo valores prefijados.
+        
+        Aplica modulacion de salience por politicidad:
+        - Si la noticia es puramente factica o procesal (baja politicidad), se
+          atenúan las coordenadas hacia la zona neutra y se evita que el ruido
+          vectorial amplifique una polarizacion inexistente.
+        - Si la noticia contiene debate, conflicto o encuadre ideologico real,
+          despliega la proyeccion completa en los cuadrantes.
         """
+        # Salience ideologica / politicidad del texto (-1.0 a +1.0)
+        raw_p = self.proyectar_en_eje(embedding, self.eje_carga_politica)
+        # salience in [0.08, 1.0]: si raw_p <= -0.05 es un tramite factual o cronica rutinaria
+        salience = float(np.clip((raw_p + 0.05) / 0.15, 0.08, 1.0))
+
         # Eje X: Ideologia (-1 = Izq, +1 = Der)
         raw_x = self.proyectar_en_eje(embedding, self.eje_ideologico)
-        norm_x = float(np.clip(raw_x * 4.0, -1.0, 1.0))
+        norm_x = float(np.clip(raw_x * 3.5 * salience, -1.0, 1.0))
         prior_x = self.priors_editoriales.get(medio, 0.0)
 
-        x_final = float(np.clip(peso_prior * prior_x + (1.0 - peso_prior) * norm_x, -1.0, 1.0))
+        # En textos facticos el prior actua como ancla suave sin proyectar a los extremos
+        x_final = float(np.clip(salience * norm_x + (1.0 - salience) * (prior_x * 0.4), -1.0, 1.0))
 
         # Eje Y: Postura / Tono valorativo (-1 = Condena / Alarma, +1 = Apoyo / Respaldo)
         raw_y = self.proyectar_en_eje(embedding, self.eje_postura)
-        y_final = float(np.clip(raw_y * 4.0, -1.0, 1.0))
+        y_final = float(np.clip(raw_y * 3.5 * salience, -1.0, 1.0))
 
         return round(x_final, 4), round(y_final, 4)
 
@@ -181,7 +226,9 @@ class AnalizadorEncuadre:
                 medio=n["medio"],
                 titular=n["titular"],
                 score_ideologico=x,
-                score_tono=y
+                score_tono=y,
+                es_agencia=bool(n.get("es_agencia", False)),
+                enlace=str(n.get("enlace", ""))
             )
             noticias_encuadre.append(noticia)
 

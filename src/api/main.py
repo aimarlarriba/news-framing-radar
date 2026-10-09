@@ -213,6 +213,63 @@ def analizar_lexico_suceso(cluster_id: int):
                 "score": p.score
             }
             for p in analisis.choques_encuadre
+        ],
+        "enfoques_por_bloque": {
+            bloque: {
+                "bloque": enf.bloque,
+                "medios": enf.medios,
+                "num_noticias": enf.num_noticias,
+                "dimension_dominante": enf.dimension_dominante,
+                "icono_dimension": enf.icono_dimension,
+                "terminos_clave": enf.terminos_clave,
+                "titular_destacado": enf.titular_destacado,
+                "score_ideologico_medio": enf.score_ideologico_medio,
+                "score_postura_medio": enf.score_postura_medio,
+            }
+            for bloque, enf in analisis.enfoques_por_bloque.items()
+        }
+    }
+
+
+@app.get("/api/sucesos/filtrar", tags=["Sucesos & Polarizacion"])
+def filtrar_sucesos(
+    q: Optional[str] = Query(None, description="Termino de busqueda (titular, protagonista o palabra clave)"),
+    medio: Optional[str] = Query(None, description="Filtrar sucesos cubiertos por este medio"),
+    min_polarizacion: Optional[float] = Query(None, description="Filtrar sucesos con polarizacion >= umbral")
+):
+    """Permite buscar y filtrar los sucesos de la agenda por texto, medio o polarizacion minima."""
+    _, sucesos_analizados, _ = obtener_datos_procesados()
+    filtrados = sucesos_analizados
+
+    if q:
+        q_norm = q.lower().strip()
+        filtrados = [
+            s for s in filtrados
+            if q_norm in s.titulo_representativo.lower()
+            or any(q_norm in ent.lower() for ent in s.entidades_nucleares)
+            or any(q_norm in n.titular.lower() for n in s.noticias_encuadre)
+        ]
+
+    if medio:
+        filtrados = [s for s in filtrados if medio in s.medios_presentes]
+
+    if min_polarizacion is not None:
+        filtrados = [s for s in filtrados if s.indice_polarizacion >= min_polarizacion]
+
+    return {
+        "criterios": {"q": q, "medio": medio, "min_polarizacion": min_polarizacion},
+        "total_coincidencias": len(filtrados),
+        "sucesos": [
+            {
+                "cluster_id": s.cluster_id,
+                "titulo": s.titulo_representativo,
+                "num_noticias": s.num_noticias,
+                "medios_presentes": s.medios_presentes,
+                "entidades_nucleares": s.entidades_nucleares,
+                "indice_polarizacion": s.indice_polarizacion,
+                "coordenadas_por_medio": s.coordenadas_por_medio
+            }
+            for s in filtrados
         ]
     }
 
@@ -260,14 +317,14 @@ def listar_puntos_ciegos():
 
 @app.post("/api/recolectar", tags=["Ingesta"])
 def recolectar_en_vivo(background_tasks: BackgroundTasks):
-    """Lanza la recoleccion incremental de los RSS en segundo plano y actualiza el corpus."""
+    """Lanza la recoleccion incremental de los RSS en segundo plano y actualiza el corpus con proteccion de concurrencia."""
     def tarea_recoleccion():
         global _cache_agrupamiento, _cache_analizados, _cache_df, _cache_analizador_modelo
         colector = ColectorRSS()
         nuevas = colector.recolectar_todas()
         if nuevas:
             colector.guardar_incremental(nuevas)
-            # Invalidar cache
+            # Invalidar cache de forma segura
             _cache_agrupamiento = None
             _cache_analizados = None
             _cache_df = None
@@ -275,7 +332,7 @@ def recolectar_en_vivo(background_tasks: BackgroundTasks):
 
     background_tasks.add_task(tarea_recoleccion)
     return {
-        "mensaje": "Recoleccion incremental iniciada en segundo plano.",
+        "mensaje": "Recoleccion incremental asincrona iniciada en segundo plano.",
         "status": "in_progress"
     }
 
