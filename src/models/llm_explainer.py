@@ -168,7 +168,13 @@ class ExplicadorLLM:
                             ultimo_err_404 = resp.json().get("error", {}).get("message", resp.text)
                         except Exception:
                             ultimo_err_404 = resp.text
-                        continue
+                    elif resp.status_code == 429:
+                        self.cuota_agotada = True
+                        self.ultimo_error = (
+                            "Límite de cuota gratuita alcanzado en Gemini API (429). "
+                            "Se ha activado automáticamente la síntesis analítica algorítmica explicable."
+                        )
+                        break
                     else:
                         try:
                             msg = resp.json().get("error", {}).get("message", resp.text)
@@ -184,4 +190,125 @@ class ExplicadorLLM:
             self.ultimo_error = f"Gemini API error (404): {ultimo_err_404}"
 
         return None
+
+    def generar_sintesis_heuristica(
+        self,
+        titulo_suceso: str,
+        enfoques_por_bloque: Dict[str, Any],
+        noticias: Optional[List[Dict[str, Any]]] = None,
+        dilemas_directos: Optional[List[Any]] = None
+    ) -> str:
+        """
+        Genera una síntesis analítica rigurosa y explicable basada en los marcos léxicos
+        y dimensiones dominantes extraídas por el pipeline sin requerir conexión a internet ni API keys.
+        """
+        enf_izq = enfoques_por_bloque.get("Izquierda")
+        enf_der = enfoques_por_bloque.get("Derecha")
+        enf_cen = enfoques_por_bloque.get("Centro")
+
+        frases: List[str] = []
+
+        # 1. Choque entre bloques principales si ambos están presentes
+        if enf_izq and enf_der:
+            dim_izq = getattr(enf_izq, "dimension_dominante", "Derechos y reforma")
+            terms_izq = [f"«{t}»" for t in getattr(enf_izq, "terminos_clave", [])[:3]]
+            str_izq = f" ({', '.join(terms_izq)})" if terms_izq else ""
+
+            dim_der = getattr(enf_der, "dimension_dominante", "Seguridad e institucional")
+            terms_der = [f"«{t}»" for t in getattr(enf_der, "terminos_clave", [])[:3]]
+            str_der = f" ({', '.join(terms_der)})" if terms_der else ""
+
+            frases.append(
+                f"El bloque progresista orienta el encuadre prioritariamente hacia la dimensión de **{dim_izq}**{str_izq}, "
+                f"mientras que el bloque conservador pivota en torno a **{dim_der}**{str_der}."
+            )
+        elif enf_izq:
+            dim_izq = getattr(enf_izq, "dimension_dominante", "Social y derechos")
+            terms_izq = [f"«{t}»" for t in getattr(enf_izq, "terminos_clave", [])[:3]]
+            str_izq = f" mediante términos como {', '.join(terms_izq)}" if terms_izq else ""
+            frases.append(
+                f"Cobertura liderada predominantemente por cabeceras de izquierda, articulando el relato sobre **{dim_izq}**{str_izq}."
+            )
+        elif enf_der:
+            dim_der = getattr(enf_der, "dimension_dominante", "Orden y fiscalización")
+            terms_der = [f"«{t}»" for t in getattr(enf_der, "terminos_clave", [])[:3]]
+            str_der = f" mediante términos como {', '.join(terms_der)}" if terms_der else ""
+            frases.append(
+                f"Cobertura impulsada de manera unilateral por el bloque conservador, focalizada en **{dim_der}**{str_der}."
+            )
+        elif enf_cen:
+            dim_cen = getattr(enf_cen, "dimension_dominante", "Institucional")
+            frases.append(
+                f"Cobertura de prisma moderado o regional centrada en la dimensión **{dim_cen}**."
+            )
+
+        # 2. Contraste léxico si existen dilemas directos
+        if dilemas_directos:
+            dil = dilemas_directos[0]
+            term_a = getattr(dil, "termino_a", "")
+            term_b = getattr(dil, "termino_b", "")
+            if term_a and term_b:
+                frases.append(
+                    f"La disputa conceptual central confronta el uso de «{term_a}» frente al marco de «{term_b}»."
+                )
+
+        if not frases:
+            frases.append(
+                f"Los medios analizados presentan una cobertura distribuida del acontecimiento con matices de enfoque en los titulares destacados."
+            )
+
+        return " ".join(frases)
+
+    def obtener_analisis_discursivo(
+        self,
+        cluster_id: int,
+        titulo_suceso: str,
+        enfoques_por_bloque: Dict[str, Any],
+        noticias: Optional[List[Dict[str, Any]]] = None,
+        dilemas_directos: Optional[List[Any]] = None,
+        forzar_ia: bool = False
+    ) -> Dict[str, Any]:
+        """
+        Punto de entrada unificado: intenta síntesis con Gemini si la cuota lo permite,
+        y provee fallback heurístico transparente si no hay API key o si se supera la cuota (429).
+        """
+        noticias_list = noticias or []
+        # Si ya está en cache de Gemini
+        if cluster_id in self._cache_sintesis:
+            return {
+                "texto": self._cache_sintesis[cluster_id],
+                "fuente": "gemini",
+                "modelo": self.modelo,
+                "error": None
+            }
+
+        # Si hay API key y no se ha agotado la cuota previamente (o se fuerza reintento)
+        if self.esta_disponible and (not getattr(self, "cuota_agotada", False) or forzar_ia):
+            texto_gemini = self.sintetizar_dualidad(
+                cluster_id=cluster_id,
+                titulo_suceso=titulo_suceso,
+                enfoques_por_bloque=enfoques_por_bloque,
+                noticias=noticias_list
+            )
+            if texto_gemini:
+                return {
+                    "texto": texto_gemini,
+                    "fuente": "gemini",
+                    "modelo": self.modelo,
+                    "error": None
+                }
+
+        # Fallback algorítmico heurístico inmediato y garantizado
+        sintesis_auto = self.generar_sintesis_heuristica(
+            titulo_suceso=titulo_suceso,
+            enfoques_por_bloque=enfoques_por_bloque,
+            noticias=noticias_list,
+            dilemas_directos=dilemas_directos
+        )
+        return {
+            "texto": sintesis_auto,
+            "fuente": "algoritmica",
+            "modelo": "Heurística & NLP Local",
+            "error": self.ultimo_error
+        }
 

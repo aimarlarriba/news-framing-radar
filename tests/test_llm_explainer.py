@@ -80,3 +80,36 @@ class TestExplicadorLLM(unittest.TestCase):
             noticias=[]
         )
         self.assertIsNone(res)
+
+    def test_sintesis_heuristica_local(self):
+        """Verifica que la sintesis heuristica genere explicaciones validas sin red."""
+        expl = ExplicadorLLM(api_key="")
+        mock_enf_izq = MagicMock(dimension_dominante="Derechos y reformas", terminos_clave=["vivienda", "alquiler"])
+        mock_enf_der = MagicMock(dimension_dominante="Propiedad y mercado", terminos_clave=["okupación", "seguridad"])
+        texto = expl.generar_sintesis_heuristica(
+            titulo_suceso="Debate sobre la ley de vivienda",
+            enfoques_por_bloque={"Izquierda": mock_enf_izq, "Derecha": mock_enf_der}
+        )
+        self.assertIn("bloque progresista", texto)
+        self.assertIn("Derechos y reformas", texto)
+        self.assertIn("bloque conservador", texto)
+        self.assertIn("Propiedad y mercado", texto)
+
+    @patch("httpx.Client.post")
+    def test_fallback_cuota_429(self, mock_post):
+        """Verifica que un error 429 active fallback heuristico sin romper el flujo."""
+        mock_resp = MagicMock()
+        mock_resp.status_code = 429
+        mock_resp.json.return_value = {"error": {"message": "Resource exhausted"}}
+        mock_post.return_value = mock_resp
+
+        expl = ExplicadorLLM(api_key="AIzaSyDummyKeyForTestingPurposes123")
+        analisis = expl.obtener_analisis_discursivo(
+            cluster_id=123,
+            titulo_suceso="Caso judicial relevante",
+            enfoques_por_bloque={},
+            noticias=[]
+        )
+        self.assertEqual(analisis["fuente"], "algoritmica")
+        self.assertIsNotNone(analisis["texto"])
+        self.assertTrue(expl.cuota_agotada)

@@ -41,6 +41,7 @@ from src.config import (
     NOTICIAS_DUCKDB,
     NOTICIAS_PARQUET,
     USER_AGENT,
+    descargar_logos_si_faltan,
 )
 
 # Candado global para evitar colisiones de escritura en archivos de datos
@@ -359,8 +360,13 @@ class ColectorRSS:
     def recolectar_todas(self) -> List[Noticia]:
         """
         Recolecta noticias de todas las cabeceras configuradas.
-        Utiliza concurrencia asincrona si no hay bucle activo o lanza en ThreadPool.
+        Garantiza ademas la descarga y disponibilidad de los logos de los medios.
         """
+        try:
+            descargar_logos_si_faltan()
+        except Exception:
+            pass
+
         try:
             import concurrent.futures
             try:

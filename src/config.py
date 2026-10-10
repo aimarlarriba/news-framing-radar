@@ -9,7 +9,7 @@ y anclas semanticas para los ejes de encuadre.
 
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 # ==========================================
 # CONFIGURACION LLM (GOOGLE GEMINI - OPCIONAL)
@@ -28,6 +28,7 @@ DATA_PROCESSED_DIR = DATA_DIR / "processed"
 NOTICIAS_PARQUET = DATA_PROCESSED_DIR / "noticias.parquet"
 NOTICIAS_CSV = DATA_PROCESSED_DIR / "noticias.csv"
 NOTICIAS_DUCKDB = DATA_PROCESSED_DIR / "noticias.duckdb"
+LOGOS_DIR = DATA_DIR / "logos"
 
 # ==========================================
 # FUENTES RSS Y CONFIGURACION DE INGESTA
@@ -396,6 +397,167 @@ def obtener_transparencia_medio(medio: str) -> Dict[str, str]:
         "sede": "España",
         "perfil": "Generalista"
     }
+
+
+# ==========================================
+# IDENTIDAD VISUAL Y LOGOS DE CABECERAS
+# ==========================================
+LOGOS_MEDIOS: Dict[str, Dict[str, str]] = {
+    "El País": {
+        "dominio": "elpais.com",
+        "siglas": "EP",
+        "color": "#1D4ED8",
+        "bg": "#1D4ED8",
+    },
+    "El Mundo": {
+        "dominio": "elmundo.es",
+        "siglas": "EM",
+        "color": "#0284C7",
+        "bg": "#0284C7",
+    },
+    "ABC": {
+        "dominio": "abc.es",
+        "siglas": "ABC",
+        "color": "#B91C1C",
+        "bg": "#111827",
+    },
+    "elDiario.es": {
+        "dominio": "eldiario.es",
+        "siglas": "eD",
+        "color": "#047857",
+        "bg": "#047857",
+    },
+    "El Correo": {
+        "dominio": "elcorreo.com",
+        "siglas": "EC",
+        "color": "#C2410C",
+        "bg": "#C2410C",
+    },
+    "La Vanguardia": {
+        "dominio": "lavanguardia.com",
+        "siglas": "LV",
+        "color": "#4338CA",
+        "bg": "#1E3A8A",
+    },
+    "El Confidencial": {
+        "dominio": "elconfidencial.com",
+        "siglas": "EC",
+        "color": "#0F766E",
+        "bg": "#0F766E",
+    },
+    "El Español": {
+        "dominio": "elespanol.com",
+        "siglas": "EE",
+        "color": "#BE123C",
+        "bg": "#BE123C",
+    },
+    "20 Minutos": {
+        "dominio": "20minutos.es",
+        "siglas": "20m",
+        "color": "#B45309",
+        "bg": "#0284C7",
+    },
+    "InfoLibre": {
+        "dominio": "infolibre.es",
+        "siglas": "iL",
+        "color": "#7E22CE",
+        "bg": "#DC2626",
+    },
+    "El Independiente": {
+        "dominio": "elindependiente.com",
+        "siglas": "EI",
+        "color": "#334155",
+        "bg": "#1E293B",
+    },
+    "La Razón": {
+        "dominio": "larazon.es",
+        "siglas": "LR",
+        "color": "#1E3A8A",
+        "bg": "#1E3A8A",
+    },
+    "Público": {
+        "dominio": "publico.es",
+        "siglas": "PB",
+        "color": "#A21CAF",
+        "bg": "#A21CAF",
+    },
+}
+
+
+def obtener_logo_medio(medio: str) -> Dict[str, str]:
+    """Obtiene la configuración visual y URL de favicon/logo para una cabecera."""
+    if medio in LOGOS_MEDIOS:
+        info = LOGOS_MEDIOS[medio].copy()
+    else:
+        m_norm = _normalizar_nombre_medio(medio)
+        info = None
+        for k, v in LOGOS_MEDIOS.items():
+            if _normalizar_nombre_medio(k) == m_norm:
+                info = v.copy()
+                break
+        if not info:
+            siglas = "".join([w[0] for w in medio.split()[:2]]).upper() or "MD"
+            info = {
+                "dominio": "news.google.com",
+                "siglas": siglas,
+                "color": "#64748B",
+                "bg": "#475569",
+            }
+    info["url_logo"] = f"https://www.google.com/s2/favicons?domain={info['dominio']}&sz=128"
+    return info
+
+
+def obtener_logo_base64(medio: str) -> Optional[str]:
+    """Carga el archivo de imagen local descargado y lo devuelve como data URI base64."""
+    import base64
+    info = obtener_logo_medio(medio)
+    dom = info.get("dominio", "")
+    slug = dom.split(".")[0] if dom else ""
+    if not slug:
+        return None
+
+    archivo_logo = LOGOS_DIR / f"{slug}.png"
+    if archivo_logo.exists():
+        try:
+            datos_bytes = archivo_logo.read_bytes()
+            if len(datos_bytes) > 50:
+                b64 = base64.b64encode(datos_bytes).decode("ascii")
+                return f"data:image/png;base64,{b64}"
+        except Exception:
+            pass
+    return None
+
+
+def descargar_logos_si_faltan(dest_dir: Optional[Path] = None) -> Dict[str, Path]:
+    """Verifica y descarga en disco los logos oficiales de las 13 cabeceras."""
+    import urllib.request
+    destino = dest_dir or LOGOS_DIR
+    destino.mkdir(parents=True, exist_ok=True)
+    rutas_descargadas: Dict[str, Path] = {}
+
+    for medio, info in LOGOS_MEDIOS.items():
+        dom = info.get("dominio", "")
+        if not dom:
+            continue
+        slug = dom.split(".")[0]
+        archivo = destino / f"{slug}.png"
+        if not archivo.exists() or archivo.stat().st_size < 50:
+            url = f"https://www.google.com/s2/favicons?domain={dom}&sz=128"
+            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            try:
+                with urllib.request.urlopen(req, timeout=4.0) as resp:
+                    datos = resp.read()
+                    if len(datos) > 50:
+                        archivo.write_bytes(datos)
+                        rutas_descargadas[medio] = archivo
+            except Exception as e:
+                print(f"[!] Aviso: No se pudo descargar logo de {medio} ({e})")
+        else:
+            rutas_descargadas[medio] = archivo
+
+    return rutas_descargadas
+
+
 
 
 # Pares de contraste SemAxis para proyeccion de encuadre ideologico
